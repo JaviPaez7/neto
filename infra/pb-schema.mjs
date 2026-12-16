@@ -156,20 +156,6 @@ const correoDeRecuperacion = {
   ].join("\n"),
 };
 
-await api(`/api/collections/${usersId}`, {
-  method: "PATCH",
-  body: JSON.stringify({
-    createRule: "",
-    listRule: soloGenteDeMisLibros,
-    viewRule: soloGenteDeMisLibros,
-    updateRule: "id = @request.auth.id",
-    deleteRule: "id = @request.auth.id",
-    authToken: { duration: DURACION_SESION },
-    resetPasswordTemplate: correoDeRecuperacion,
-  }),
-});
-console.log("~ actualizada users (registro abierto, sesión de 90 días)");
-
 const isMember = "book.members.id ?= @request.auth.id";
 
 // Un libro se comparte pasando su código. Quien lo tiene puede leer ese libro
@@ -215,6 +201,23 @@ for (const libro of sinCodigo.items.filter((l) => !l.code)) {
 }
 
 books = await upsert(definicionBooks(["CREATE UNIQUE INDEX `idx_books_code` ON `books` (`code`)"]));
+
+// Las reglas de users van después de crear books: `books_via_members` es una
+// relación inversa y PocketBase rechaza la regla si books todavía no existe.
+// Con una base vacía (instancia nueva o de pruebas) el orden importa.
+await api(`/api/collections/${usersId}`, {
+  method: "PATCH",
+  body: JSON.stringify({
+    createRule: "",
+    listRule: soloGenteDeMisLibros,
+    viewRule: soloGenteDeMisLibros,
+    updateRule: "id = @request.auth.id",
+    deleteRule: "id = @request.auth.id",
+    authToken: { duration: DURACION_SESION },
+    resetPasswordTemplate: correoDeRecuperacion,
+  }),
+});
+console.log("~ actualizada users (registro abierto, sesión de 90 días)");
 
 const pots = await upsert({
   name: "pots",
