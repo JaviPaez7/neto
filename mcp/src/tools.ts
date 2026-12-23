@@ -175,6 +175,10 @@ export class NetoTools {
     const result = await this.pb.list("books", { sort: "created", perPage: 200 });
     return {
       user: { id: me.id, name: me.name },
+      // El primer libro lo crea la app al entrar por primera vez.
+      ...(result.items.length === 0
+        ? { hint: "Esta cuenta aún no tiene libros. Abre https://neto.javistudio.dev una vez con ella y se crea el primero." }
+        : {}),
       books: result.items.map((book) => {
         const members = Array.isArray(book.members) ? (book.members as string[]) : [];
         return {
@@ -318,6 +322,28 @@ export class NetoTools {
     };
   }
 
+  /**
+   * Recurrentes que tocan este mes y aún no tienen movimiento. La app los crea
+   * al abrir el mes (`materializeMonth` en src/lib/api.ts); aquí solo se
+   * cuentan, con el mismo criterio, porque un resumen no debe escribir nada.
+   */
+  private async pendingRecurring(bookId: string, month: string, txs: PbRecord[]) {
+    const rules = await this.pb.listAll("recurrings", { filter: `book = "${bookId}" && active = true` });
+    const done = new Set(txs.map((tx) => String(tx.recurring ?? "")).filter(Boolean));
+    return rules
+      .filter((rule) => {
+        const skipped = Array.isArray(rule.skippedMonths) ? (rule.skippedMonths as string[]) : [];
+        return String(rule.startMonth ?? "") <= month && !skipped.includes(month) && !done.has(rule.id);
+      })
+      .map((rule) => ({
+        name: String(rule.name ?? ""),
+        kind: String(rule.kind ?? ""),
+        section: String(rule.section ?? ""),
+        amount_eur: centsToEur(eurToCents(rule.amount)),
+        day: Number(rule.day ?? 1),
+      }));
+  }
+
   async monthSummary(input: { book_id: string; month?: string }) {
     const bookId = assertBookId(input.book_id);
     await this.pb.currentUser();
@@ -326,6 +352,8 @@ export class NetoTools {
       filter: `book = "${bookId}" && monthKey = "${month}"`,
       sort: "-date,-created",
     });
+
+    const pending = await this.pendingRecurring(bookId, month, txs);
 
     // Misma aritmética que src/lib/summary.ts, sumando en céntimos.
     let income = 0;
@@ -347,6 +375,12 @@ export class NetoTools {
       }
     }
     const spent = fixed + subs + variable;
+    const leftover = income - spent - saved;
+    // Un recurrente puede ser un ingreso (la nómina) o un gasto/ahorro.
+    const pendingNet = pending.reduce(
+      (sum, rule) => sum + (rule.kind === "income" ? 1 : -1) * eurToCents(rule.amount_eur),
+      0,
+    );
     return {
       book_id: bookId,
       month,
@@ -359,7 +393,9 @@ export class NetoTools {
       saved_eur: centsToEur(saved),
       spent_eur: centsToEur(spent),
       // Lo que te queda: ingresos - fijos - suscripciones - variables - ahorro.
-      leftover_eur: centsToEur(income - spent - saved),
+      leftover_eur: centsToEur(leftover),
+      pending_recurring: pending,
+      leftover_after_pending_eur: centsToEur(leftover + pendingNet),
       variable_by_category: [...byCategory.entries()]
         .map(([category, cents]) => ({ category, amount_eur: centsToEur(cents) }))
         .sort((a, b) => b.amount_eur - a.amount_eur),

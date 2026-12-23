@@ -139,4 +139,9 @@ test("month_summary: misma aritmética que la portada de Neto", async () => {
   assert.equal(summary.spent_eur, 636.44);
   assert.equal(summary.leftover_eur, 793.56); // 1500 - 636.44 - 70
   assert.deepEqual(summary.variable_by_category, [{ category: "Comida", amount_eur: 23.45 }]);
+  // El recurrente que la app aún no ha apuntado; ni saltados, ni parados, ni futuros.
+  assert.deepEqual(summary.pending_recurring, [
+    { name: "Internet", kind: "expense", section: "fijo", amount_eur: 30.5, day: 31 },
+  ]);
+  assert.equal(summary.leftover_after_pending_eur, 763.06);
 });

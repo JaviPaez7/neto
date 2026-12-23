@@ -43,6 +43,11 @@ export interface AuthUser {
   email: string;
 }
 
+export interface SessionEvents {
+  onRenewed?: (token: string) => void;
+  onRejected?: () => void;
+}
+
 export class PocketBaseClient {
   private user: AuthUser | null = null;
   private token: string;
@@ -51,6 +56,8 @@ export class PocketBaseClient {
     private readonly baseUrl: string,
     userToken: string,
     private readonly fetchFn: FetchFn = fetch,
+    /** Para guardar la sesión renovada, o cortar la conexión si ya no vale. */
+    private readonly session: SessionEvents = {},
   ) {
     this.token = userToken;
   }
@@ -97,11 +104,17 @@ export class PocketBaseClient {
    */
   async currentUser(): Promise<AuthUser> {
     if (this.user) return this.user;
-    const data = await this.request<{ token: string; record: PbRecord }>(
-      "/api/collections/users/auth-refresh",
-      { method: "POST", body: "{}" },
-    );
-    if (data.token) this.token = data.token;
+    let data: { token: string; record: PbRecord };
+    try {
+      data = await this.request("/api/collections/users/auth-refresh", { method: "POST", body: "{}" });
+    } catch (err) {
+      if (err instanceof NetoError && err.status === 401) this.session.onRejected?.();
+      throw err;
+    }
+    if (data.token) {
+      this.token = data.token;
+      this.session.onRenewed?.(data.token);
+    }
     const record = data.record ?? {};
     this.user = {
       id: String(record.id ?? ""),
@@ -165,6 +178,9 @@ function pocketBaseMessage(status: number, body: unknown): string {
   if (status === 401) return "El token de Neto no vale o ha caducado. Vuelve a conectar tu cuenta de Neto.";
   if (status === 403) return "Tu cuenta de Neto no tiene acceso a eso.";
   if (status === 404) return "No existe o tu cuenta de Neto no tiene acceso a eso.";
+  if (status === 429) {
+    return "Neto ha recibido demasiadas peticiones seguidas. Espera 10 segundos y repite esta llamada con la misma idempotency_key.";
+  }
   if (status === 400) return `PocketBase rechazó los datos${fieldErrors ? `: ${fieldErrors}` : "."}`;
   return `PocketBase respondió ${status}${fieldErrors ? `: ${fieldErrors}` : ""}.`;
 }

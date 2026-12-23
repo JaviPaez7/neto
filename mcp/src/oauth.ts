@@ -95,6 +95,8 @@ interface Grant {
   scopes: Scope[];
   resource: string;
   pb_token_enc: string;
+  /** Cuándo se guardó pb_token_enc por última vez (segundos). */
+  pb_token_at?: number;
   refresh_hash: string;
   refresh_expires_at: number;
   revoked: boolean;
@@ -271,6 +273,14 @@ export class NetoOAuth {
     };
     this.pending.set(pending.id, pending);
     return pending;
+  }
+
+  /**
+   * Adónde se manda la autorización. El nombre del cliente lo elige quien se
+   * registra, así que se enseña también el dominio, que no se puede inventar.
+   */
+  redirectHost(redirectUri: string): string {
+    return new URL(redirectUri).host;
   }
 
   clientName(clientId: string): string {
@@ -533,9 +543,37 @@ export class NetoOAuth {
     this.save();
   }
 
+  // ---------- Sesión de PocketBase guardada en el grant ----------
+  /**
+   * La sesión de Neto dura 90 días desde que se emite. Se guarda la renovada
+   * (como mucho una vez al día, para no escribir en disco en cada llamada):
+   * sin esto la conexión moriría a los 90 días aunque se use a diario.
+   */
+  renewPbToken(grantId: string, token: string): void {
+    const grant = this.store.grants[grantId];
+    if (!grant || grant.revoked) return;
+    if (nowSec() - (grant.pb_token_at ?? grant.created_at) < 24 * 3600) return;
+    grant.pb_token_enc = this.encrypt(token);
+    grant.pb_token_at = nowSec();
+    this.save();
+  }
+  /**
+   * Neto ya no acepta esa sesión (cambio de contraseña o cuenta borrada). Se
+   * corta la conexión para que el cliente reciba un 401 y vuelva a pedir
+   * entrada, en vez de repetir el mismo error en cada herramienta.
+   */
+  dropGrant(grantId: string): void {
+    const grant = this.store.grants[grantId];
+    if (!grant || grant.revoked) return;
+    grant.revoked = true;
+    grant.refresh_hash = "";
+    grant.pb_token_enc = "";
+    this.save();
+  }
+
   // ---------- Validación para /mcp ----------
   /** Si el Bearer es un access token nuestro, devuelve sesión; si no, null. */
-  resolveAccessToken(token: string): { pbToken: string; scopes: Scope[]; userId: string } | null {
+  resolveAccessToken(token: string): { pbToken: string; scopes: Scope[]; grantId: string } | null {
     const claims = this.verifyJwt(token);
     if (!claims) return null;
     if (claims.aud !== this.resource) {
@@ -551,7 +589,7 @@ export class NetoOAuth {
     return {
       pbToken: this.decrypt(grant.pb_token_enc),
       scopes: parseScopes(String(claims.scope ?? "")),
-      userId: grant.user.id,
+      grantId: grant.id,
     };
   }
 
