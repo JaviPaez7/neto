@@ -45,6 +45,12 @@ export function createMockPocketBase() {
     { ...tx("tx0000000000006", BOOK_A, "saving", 30, "ahorro", "", "Retirada", "2026-12-06"), out: true },
     tx("tx0000000000007", BOOK_B, "expense", 999, "variable", "Comida", "De la hermana", "2026-12-04"),
   ];
+  const recurrings: Row[] = [
+    { id: "rec000000000001", book: BOOK_A, kind: "expense", section: "fijo", name: "Internet", amount: 30.5, day: 31, startMonth: "2026-10", active: true, skippedMonths: null },
+    { id: "rec000000000002", book: BOOK_A, kind: "expense", section: "fijo", name: "Saltado", amount: 10, day: 1, startMonth: "2026-10", active: true, skippedMonths: ["2026-12"] },
+    { id: "rec000000000003", book: BOOK_A, kind: "expense", section: "fijo", name: "Aún no empieza", amount: 10, day: 1, startMonth: "2027-01", active: true, skippedMonths: [] },
+    { id: "rec000000000004", book: BOOK_A, kind: "expense", section: "fijo", name: "Parado", amount: 10, day: 1, startMonth: "2026-10", active: false, skippedMonths: [] },
+  ];
   let counter = 100;
 
   function tx(id: string, book: string, kind: string, amount: number, section: string, category: string, note: string, date: string): Row {
@@ -122,7 +128,11 @@ export function createMockPocketBase() {
     }
 
     if (url.pathname === "/api/collections/users/auth-refresh" && method === "POST") {
-      return json(200, { token: headers.authorization, record: user });
+      // Como PocketBase: cada renovación da un token nuevo y el viejo sigue
+      // valiendo hasta que caduca.
+      const renewed = `${user.id}-renovado`;
+      usersByToken.set(renewed, user);
+      return json(200, { token: renewed, record: user });
     }
 
     const match = /^\/api\/collections\/(\w+)\/records(?:\/(\w+))?$/.exec(url.pathname);
@@ -137,6 +147,10 @@ export function createMockPocketBase() {
     if (collection === "pots" && method === "GET") {
       const book = filterValue("book");
       return list(pots.filter((p) => p.book === book && isMember(user.id, String(p.book))), url);
+    }
+    if (collection === "recurrings" && method === "GET") {
+      const book = filterValue("book");
+      return list(recurrings.filter((r) => r.active && r.book === book && isMember(user.id, String(r.book))), url);
     }
     if (collection === "txs" && method === "GET" && id) {
       const row = txs.find((t) => t.id === id);
@@ -172,5 +186,5 @@ export function createMockPocketBase() {
     return json(404, { message: "Not found." });
   };
 
-  return { fetchFn, txs, books, registeredUsers };
+  return { fetchFn, txs, books, recurrings, registeredUsers, usersByToken };
 }

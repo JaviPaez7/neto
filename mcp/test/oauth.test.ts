@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
-import { createHttpServer } from "../src/server.js";
+import { configFromEnv, createHttpServer, deploymentProblems } from "../src/server.js";
 import { BOOK_A, BOOK_B, createMockPocketBase } from "./mock-pocketbase.js";
 
 const mock = createMockPocketBase();
@@ -248,4 +248,78 @@ test("refresh rota y revocación corta el acceso", async () => {
     body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshed.refresh_token, client_id: clientId }),
   });
   assert.equal(refreshAfterRevoke.status, 400);
+});
+
+const refreshTokens = async (clientId: string, refreshToken: string) =>
+  (await (await fetch(`${base}/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId }),
+  })).json()) as any;
+
+test("consentimiento: la CSP no bloquea la vuelta al cliente y se ve a qué dominio va", async () => {
+  const clientId = await register();
+  const { challenge } = pkce();
+  const page = await fetch(`${base}/authorize?${new URLSearchParams({
+    client_id: clientId, redirect_uri: REDIRECT, response_type: "code",
+    code_challenge: challenge, code_challenge_method: "S256",
+  })}`);
+  assert.match(page.headers.get("content-security-policy") ?? "", /form-action 'self' https:\/\/accounts\.google\.com/);
+  const pendingId = /name="pending_id" value="([^"]+)"/.exec(await page.text())![1];
+  const start = await fetch(`${base}/authorize/start`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ pending_id: pendingId }),
+    redirect: "manual",
+  });
+  const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+  const consent = await fetch(`${base}/oauth/google/callback?code=google-code-a&state=${state}`);
+  assert.equal(consent.status, 200);
+  // Los navegadores aplican form-action también a las redirecciones.
+  assert.doesNotMatch(consent.headers.get("content-security-policy") ?? "", /form-action/);
+  assert.match(await consent.text(), /<strong>localhost:9999<\/strong>/);
+});
+
+test("la sesión renovada de Neto se guarda: la conexión no muere a los 90 días", async (t) => {
+  const clientId = await register();
+  const { location, verifier } = await authorize({ clientId, googleCode: "google-code-a" });
+  const first = (await (await exchange(clientId, location, verifier)).json()) as any;
+
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 2 * 24 * 3600_000 });
+  const second = await refreshTokens(clientId, first.refresh_token);
+  assert.equal((await mcpCall(second.access_token, "list_books")).json.result.isError, undefined);
+
+  // Caduca el token con el que se conectó: tiene que seguir con el renovado.
+  mock.usersByToken.delete("token-a");
+  try {
+    assert.equal((await mcpCall(second.access_token, "list_books")).json.result.isError, undefined);
+  } finally {
+    mock.usersByToken.set("token-a", { ...[...mock.registeredUsers.values()][0] });
+  }
+});
+
+test("si Neto rechaza la sesión, la siguiente llamada da 401 y obliga a reconectar", async () => {
+  const clientId = await register();
+  const { location, verifier } = await authorize({ clientId, googleCode: "google-code-b" });
+  const tokens = (await (await exchange(clientId, location, verifier)).json()) as any;
+  const user = mock.usersByToken.get("token-b")!;
+  mock.usersByToken.delete("token-b");
+  try {
+    const rejected = await mcpCall(tokens.access_token, "list_books");
+    assert.equal(rejected.json.result.isError, true);
+    assert.equal((await mcpCall(tokens.access_token, "list_books")).status, 401);
+    assert.equal((await refreshTokens(clientId, tokens.refresh_token)).error, "invalid_grant");
+  } finally {
+    mock.usersByToken.set("token-b", user);
+  }
+});
+
+test("en público no arranca sin claves propias ni almacén, y el Bearer directo viene apagado", () => {
+  const publicEnv = { NETO_PUBLIC_BASE_URL: "https://mcp-neto.javistudio.dev" };
+  assert.equal(deploymentProblems(configFromEnv(publicEnv)).length, 3);
+  assert.deepEqual(deploymentProblems(configFromEnv({
+    ...publicEnv, NETO_OAUTH_ENCRYPTION_KEY: "a", NETO_OAUTH_SIGNING_KEY: "b", NETO_OAUTH_STORE_PATH: "/tmp/x.json",
+  })), []);
+  assert.deepEqual(deploymentProblems(configFromEnv({})), []);
+  assert.equal(configFromEnv(publicEnv).allowPocketBaseBearer, false);
 });

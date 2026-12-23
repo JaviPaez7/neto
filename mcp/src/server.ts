@@ -9,14 +9,14 @@
  * OAuth de conector (src/oauth.ts): cada persona conecta su Muse entrando
  * con Google a través del proveedor Google de PocketBase, consiente scopes
  * neto:read/neto:write y recibe access tokens cortos. El Bearer de
- * PocketBase directo se mantiene para pruebas locales y se puede apagar con
- * NETO_ALLOW_POCKETBASE_BEARER=false.
+ * PocketBase directo solo vale para pruebas locales, y hay que encenderlo con
+ * NETO_ALLOW_POCKETBASE_BEARER=true.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { NetoError, PocketBaseClient, type FetchFn } from "./pocketbase.js";
+import { NetoError, PocketBaseClient, type FetchFn, type SessionEvents } from "./pocketbase.js";
 import { escapeHtml, NetoOAuth, OAuthError, type Scope } from "./oauth.js";
 import { KINDS, NetoTools, SECTIONS, VARIABLE_CATS } from "./tools.js";
 
@@ -46,8 +46,18 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): NetoMcpConf
     oauthEncryptionKey: env.NETO_OAUTH_ENCRYPTION_KEY,
     oauthSigningKey: env.NETO_OAUTH_SIGNING_KEY,
     oauthStorePath: env.NETO_OAUTH_STORE_PATH,
-    allowPocketBaseBearer: env.NETO_ALLOW_POCKETBASE_BEARER !== "false",
+    allowPocketBaseBearer: env.NETO_ALLOW_POCKETBASE_BEARER === "true",
   };
+}
+
+/** Motivos por los que no se debe arrancar en público. Vacío = adelante. */
+export function deploymentProblems(config: NetoMcpConfig): string[] {
+  if (!config.publicBaseUrl?.startsWith("https://")) return [];
+  const problems: string[] = [];
+  if (!config.oauthEncryptionKey) problems.push("falta NETO_OAUTH_ENCRYPTION_KEY");
+  if (!config.oauthSigningKey) problems.push("falta NETO_OAUTH_SIGNING_KEY");
+  if (!config.oauthStorePath) problems.push("falta NETO_OAUTH_STORE_PATH: las conexiones se perderían al reiniciar");
+  return problems;
 }
 
 function toolResult(data: unknown) {
@@ -82,7 +92,7 @@ export function createNetoMcpServer(tools: NetoTools, scopes: Scope[] = ["neto:r
       throw new NetoError(`Esta conexión solo tiene permiso de lectura (${scopes.join(", ")}); para apuntar movimientos hace falta neto:write. Vuelve a conectar Neto aceptando escritura.`, 403);
     }
   };
-  const server = new McpServer({ name: "neto-mcp", version: "0.1.0" });
+  const server = new McpServer({ name: "neto-mcp", version: "0.2.0" });
 
   server.registerTool(
     "list_books",
@@ -101,7 +111,7 @@ export function createNetoMcpServer(tools: NetoTools, scopes: Scope[] = ["neto:r
     {
       title: "Apuntar un movimiento en Neto",
       description:
-        "Apunta un gasto, ingreso o ahorro en un libro de Neto. Importes en euros (amount_eur, máx. 2 decimales, siempre positivo; el signo lo da kind). Para un ticket o extracto, apunta una línea por movimiento y pasa idempotency_key (p. ej. un hash del ticket + línea) para que un reintento no duplique el apunte.",
+        "Apunta un gasto, ingreso o ahorro en un libro de Neto. Importes en euros (amount_eur, máx. 2 decimales, siempre positivo; el signo lo da kind). Un ticket de compra es UN solo movimiento: el total pagado, la fecha del ticket y el comercio en note; no apuntes producto a producto salvo que la persona pida repartirlo entre categorías. Un extracto bancario es un movimiento por línea. Pasa siempre idempotency_key, construida con datos del propio ticket (comercio, fecha, hora y total, o su número) y no al azar, para que reenviar el mismo ticket no lo duplique. Si no se lee bien el total o la fecha, pregunta antes de apuntar.",
       inputSchema: {
         book_id: z.string().describe("Id del libro (de list_books)."),
         kind: z.enum(KINDS).describe('Tipo: "expense" gasto, "income" ingreso, "saving" ahorro.'),
@@ -161,7 +171,7 @@ export function createNetoMcpServer(tools: NetoTools, scopes: Scope[] = ["neto:r
     {
       title: "Resumen del mes (lo que te queda)",
       description:
-        "Resumen de un mes de un libro: ingresos, fijos, suscripciones, variables (con desglose por categoría), ahorro y leftover_eur, lo que te queda. Misma aritmética que la portada de Neto.",
+        "Resumen de un mes de un libro: ingresos, fijos, suscripciones, variables (con desglose por categoría), ahorro y leftover_eur, lo que te queda. Misma aritmética que la portada de Neto. Neto apunta los recurrentes de un mes cuando se abre ese mes en la app: los que aún falten salen en pending_recurring y ya van descontados en leftover_after_pending_eur, que es la cifra que hay que dar si pending_recurring no está vacío.",
       inputSchema: {
         book_id: z.string().describe("Id del libro (de list_books)."),
         month: z
@@ -231,11 +241,19 @@ async function readFormBody(req: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }
 
-function sendHtml(res: ServerResponse, status: number, html: string) {
+/**
+ * `form-action` también se aplica a las redirecciones que siguen al envío del
+ * formulario. En la entrada solo se va a Google; en el consentimiento se va al
+ * cliente (Muse), que puede ser cualquier dominio y encadenar los suyos, así
+ * que ahí no se pone: con ella el navegador bloquea «Permitir» sin decir nada.
+ */
+const FORM_TO_GOOGLE = "; form-action 'self' https://accounts.google.com";
+
+function sendHtml(res: ServerResponse, status: number, html: string, formAction = "; form-action 'self'") {
   res.writeHead(status, {
     "content-type": "text/html; charset=utf-8",
     "cache-control": "no-store",
-    "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://accounts.google.com",
+    "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'${formAction}`,
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
   });
@@ -324,7 +342,7 @@ export function createHttpServer(config: NetoMcpConfig): Server {
             <label><input type="radio" name="intent" value="new"> No tengo cuenta en Neto y quiero crear una nueva con este Google.</label>
             <button class="primary" type="submit">Entrar con Google</button>
           </form>
-          <p>Neto nunca ve tu contraseña de Google y puedes revocar esta conexión cuando quieras.</p>`));
+          <p>Neto nunca ve tu contraseña de Google.</p>`), FORM_TO_GOOGLE);
         return;
       }
       if (url.pathname === "/authorize/start" && req.method === "POST") {
@@ -349,13 +367,13 @@ export function createHttpServer(config: NetoMcpConfig): Server {
           <h1>¿Permitir que ${clientName} use tu Neto?</h1>
           <p>${accountLine}</p>
           <p>Si aceptas, podrá:</p><ul>${scopes}</ul>
-          <p>Solo tus libros. El acceso caduca y puedes revocarlo.</p>
+          <p>Solo en los libros de los que eres miembro. La autorización se enviará a <strong>${escapeHtml(oauth.redirectHost(pending.redirect_uri))}</strong>. Si no has empezado tú esta conexión, pulsa Cancelar.</p>
           <form method="post" action="/authorize/consent">
             <input type="hidden" name="pending_id" value="${escapeHtml(pending.id)}">
             <input type="hidden" name="csrf" value="${escapeHtml(pending.csrf ?? "")}">
             <button class="primary" type="submit" name="decision" value="approve">Permitir</button>
             <button class="ghost" type="submit" name="decision" value="deny">Cancelar</button>
-          </form>`));
+          </form>`), "");
         return;
       }
       if (url.pathname === "/authorize/consent" && req.method === "POST") {
@@ -414,14 +432,19 @@ export function createHttpServer(config: NetoMcpConfig): Server {
 
     let pbToken: string;
     let scopes: Scope[] = ["neto:read", "neto:write"];
+    let sessionEvents: SessionEvents = {};
     try {
       const session = oauth.resolveAccessToken(token);
       if (session) {
         pbToken = session.pbToken;
         scopes = session.scopes;
+        sessionEvents = {
+          onRenewed: (renewed) => oauth.renewPbToken(session.grantId, renewed),
+          onRejected: () => oauth.dropGrant(session.grantId),
+        };
       } else if (config.allowPocketBaseBearer !== false) {
         // Compatibilidad local: Bearer directo de PocketBase (sin scopes).
-        // En producción, NETO_ALLOW_POCKETBASE_BEARER=false.
+        // Desde el entorno viene apagada salvo NETO_ALLOW_POCKETBASE_BEARER=true.
         pbToken = token;
       } else {
         throw new OAuthError("invalid_token", "Token no válido. Conecta Neto con OAuth.", 401);
@@ -448,7 +471,7 @@ export function createHttpServer(config: NetoMcpConfig): Server {
       return;
     }
 
-    const pb = new PocketBaseClient(config.pocketBaseUrl, pbToken, config.fetchFn);
+    const pb = new PocketBaseClient(config.pocketBaseUrl, pbToken, config.fetchFn, sessionEvents);
     const tools = new NetoTools(pb, config.timeZone);
     const server = createNetoMcpServer(tools, scopes);
     const transport = new StreamableHTTPServerTransport({
