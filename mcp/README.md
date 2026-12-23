@@ -173,6 +173,9 @@ Flujo completo:
 
 ### Pasos en Google Cloud y PocketBase (Javi)
 
+El proyecto de Google Cloud ya existe: es el que usa DM Command para entrar con
+Google. Neto lleva su propio cliente dentro de ese proyecto.
+
 1. Google Cloud Console → APIs y servicios → Credenciales → Crear
    credenciales → ID de cliente de OAuth → Aplicación web.
 2. En «URI de redireccionamiento autorizados» registra exactamente:

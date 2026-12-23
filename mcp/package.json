@@ -1,7 +1,7 @@
 {
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
   },
   "description": "Servidor MCP remoto multiusuario para Neto (PocketBase) con OAuth y entrada con Google.",
   "devDependencies": {
