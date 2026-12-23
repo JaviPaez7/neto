@@ -1,9 +1,11 @@
-# Despliegue en el VPS: va en /opt/neto-mcp, junto a un .env con
+# Despliegue en el VPS: va en /opt/neto-mcp, junto a un .env con IMAGE_TAG,
 # NETO_OAUTH_ENCRYPTION_KEY y NETO_OAUTH_SIGNING_KEY (ver README).
 services:
   neto-mcp:
-    build: .
-    image: neto-mcp:${IMAGE_TAG:-latest}
+    # Se construye en el VPS desde un commit de main (ver README); no está en
+    # ningún registro, así que no hay nada que descargar.
+    image: neto-mcp:${IMAGE_TAG:?falta en .env}
+    pull_policy: never
     container_name: neto-mcp
     restart: unless-stopped
     mem_limit: 192m

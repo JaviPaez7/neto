@@ -205,14 +205,21 @@ Google. Neto lleva su propio cliente dentro de ese proyecto.
 
 El DNS ya apunta al VPS. Traefik pide el certificado al arrancar el contenedor.
 
-1. Copiar `mcp/` a `/opt/neto-mcp` (sin `node_modules`).
-2. Crear `/opt/neto-mcp/.env`, con permisos 600, y dos claves distintas:
+En `/opt/neto-mcp` solo van `docker-compose.yml` y `.env`; el código no.
+
+1. Construir la imagen desde un commit de `main`, etiquetada con él. Desde el
+   clon local, con el contexto por la entrada estándar:
 
    ```bash
-   printf 'NETO_OAUTH_ENCRYPTION_KEY=%s\nNETO_OAUTH_SIGNING_KEY=%s\n' "$(openssl rand -base64 32)" "$(openssl rand -base64 32)" > .env
+   SHA=$(git rev-parse --short origin/main)
+   git archive origin/main:mcp | ssh hetzner-vps "docker build -t neto-mcp:$SHA -"
    ```
 
-3. `docker compose up -d --build`.
+2. Solo la primera vez, copiar el compose y crear `/opt/neto-mcp/.env` con
+   permisos 600: `IMAGE_TAG` y dos claves distintas de `openssl rand -base64 32`
+   en `NETO_OAUTH_ENCRYPTION_KEY` y `NETO_OAUTH_SIGNING_KEY`.
+3. Poner el commit nuevo en `IMAGE_TAG` y `docker compose up -d`. Para volver
+   atrás, el commit anterior.
 4. Comprobar `https://mcp-neto.javistudio.dev/healthz` y el descubrimiento OAuth
    (`/.well-known/oauth-protected-resource`).
 
