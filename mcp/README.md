@@ -5,7 +5,8 @@ pensado para que cualquier Muse —el de Javi, el de su hermana, el de quien sea
 pueda apuntar gastos en **la cuenta de Neto de esa persona** pasándole un ticket
 o un extracto por WhatsApp.
 
-> **Estado (2026-12-23):** sin desplegar. Las 23 pruebas pasan con PocketBase
+> **Estado (2026-12-23):** desplegado en `mcp-neto.javistudio.dev`, pero nadie
+> puede conectar hasta que Google esté activado en PocketBase. Las 23 pruebas pasan con PocketBase
 > simulado y, además, el recorrido completo (entrar, permitir, apuntar un
 > ticket, reenviarlo) se hizo en un navegador contra un PocketBase 0.39.5 real
 > y vacío, con Google simulado. Falta probarlo con Google de verdad y con Muse.
@@ -228,9 +229,11 @@ solo hay que volver a conectar cada Muse.
 
 ## Qué falta
 
-1. Google Cloud y PocketBase, como se explica arriba. Lo hace Javi.
+1. Poner en PocketBase el ID y el secreto del cliente «Neto - PocketBase y MCP»,
+   ya creado en Google Cloud. El proyecto está en modo Prueba: solo entran los
+   correos dados de alta como usuarios de prueba, hasta que se publique.
 2. Comprobar en la app que su Google abre **su** cuenta y sus libros.
-3. Desplegar, conectar su Muse y pasarle un ticket real.
+3. Conectar su Muse y pasarle un ticket real.
 4. Repetir la conexión con la cuenta de su hermana.
 
 ## Límites conocidos
