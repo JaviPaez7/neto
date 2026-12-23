@@ -230,8 +230,10 @@ solo hay que volver a conectar cada Muse.
 ## Qué falta
 
 1. Poner en PocketBase el ID y el secreto del cliente «Neto - PocketBase y MCP»,
-   ya creado en Google Cloud. El proyecto está en modo Prueba: solo entran los
-   correos dados de alta como usuarios de prueba, hasta que se publique.
+   ya creado en Google Cloud. El proyecto está en modo Prueba, pero Neto solo pide
+   correo y perfil, y [Google exceptúa ese caso](https://support.google.com/cloud/answer/15549945):
+   no hace falta estar en la lista de usuarios de prueba. Sin confirmar con una
+   cuenta real.
 2. Comprobar en la app que su Google abre **su** cuenta y sus libros.
 3. Conectar su Muse y pasarle un ticket real.
 4. Repetir la conexión con la cuenta de su hermana.
