@@ -5,16 +5,21 @@ pensado para que cualquier Muse —el de Javi, el de su hermana, el de quien sea
 pueda apuntar gastos en **la cuenta de Neto de esa persona** pasándole un ticket
 o un extracto por WhatsApp.
 
-> **Estado honesto:** esto es código base probado en local con PocketBase
-> mockeado. **No está desplegado, no está conectado a Muse y todavía no tiene
-> OAuth de conector.** Hoy el cliente MCP manda un token de PocketBase de Neto
-> como `Bearer`; el OAuth completo es el paso que falta y está descrito abajo.
+> **Estado honesto:** código probado en local con Google/PocketBase
+> mockeados (19 tests). Incluye authorization server OAuth 2.1 con entrada
+> con Google, pero **no está desplegado** y el flujo real con Google no se
+> puede verificar sin activar el proveedor Google en PocketBase, registrar
+> el redirect en Google Cloud y desplegar en `mcp-neto.javistudio.dev`.
 
 ## Cómo funciona el aislamiento multiusuario
 
-- Cada petición a `POST /mcp` trae `Authorization: Bearer <token>`.
-- Ese token se usa tal cual como token de usuario de PocketBase contra
-  `NETO_POCKETBASE_URL` (por defecto `https://api-neto.javistudio.dev`).
+- Cada Muse se conecta por OAuth: descubre el MCP, manda a la persona a
+  `/authorize`, entra con Google y consiente scopes. Recibe access tokens
+  cortos (15 min, audiencia `https://mcp-neto.javistudio.dev/mcp`) y un
+  refresh token rotativo revocable.
+- Detrás, el token de PocketBase de esa persona se guarda **cifrado**
+  (AES-256-GCM) en el grant OAuth y se usa contra `NETO_POCKETBASE_URL`.
+  Al cliente Muse nunca llega ese token largo.
 - No hay token compartido, ni cuenta de servicio, ni contraseñas guardadas.
   Las reglas de PocketBase de Neto (`members.id ?= @request.auth.id` en
   `books`, `book.members.id ?= @request.auth.id` en `txs`/`pots`/…) deciden
@@ -85,7 +90,7 @@ Requiere Node ≥ 20.
 ```bash
 cd neto-mcp
 npm install
-npm test          # 12 tests con PocketBase mockeado + smoke MCP
+npm test          # 19 tests: herramientas + smoke MCP + OAuth/Google mockeados
 npm run build
 npm start         # http://localhost:8787/mcp  (salud: /healthz)
 ```
@@ -97,7 +102,12 @@ Variables de entorno (ver `.env.example`):
 | `NETO_POCKETBASE_URL` | `https://api-neto.javistudio.dev` | PocketBase de Neto. |
 | `PORT` | `8787` | Puerto del servidor MCP. |
 | `NETO_TIMEZONE` | `Atlantic/Canary` | Para «hoy» y «este mes» por defecto. |
-| `NETO_ALLOWED_ORIGINS` | vacío | Orígenes CORS permitidos, separados por comas. Los clientes MCP no necesitan CORS; no pongas `*`. |
+| `NETO_PUBLIC_BASE_URL` | derivada del Host | Issuer OAuth en producción: `https://mcp-neto.javistudio.dev`. |
+| `NETO_OAUTH_ENCRYPTION_KEY` | clave de desarrollo | Cifra en reposo el token de PocketBase de cada usuario. Obligatoria en producción. |
+| `NETO_OAUTH_SIGNING_KEY` | clave de desarrollo | Firma los access tokens JWT. Obligatoria en producción. |
+| `NETO_OAUTH_STORE_PATH` | solo memoria | JSON persistente de clientes y grants OAuth. En Docker: `/app/data/oauth-store.json` (volumen). |
+| `NETO_ALLOW_POCKETBASE_BEARER` | `true` | Bearer directo de PocketBase para pruebas locales. En producción: `false`. |
+| `NETO_ALLOWED_ORIGINS` | vacío | Orígenes CORS permitidos. Los clientes MCP no necesitan CORS; no pongas `*`. |
 
 Probarlo a mano con **tu** token (no lo pegues en ningún chat ni lo subas a
 git: un token de Neto vale 90 días y da acceso completo a tu cuenta). Lo
@@ -114,51 +124,69 @@ curl -s http://localhost:8787/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_books","arguments":{}}}'
 ```
 
-## Lo que falta para OAuth de conector (que cada Muse se conecte solo)
+## OAuth con Google: que cada Muse se conecte solo
 
-Hoy, conectar un Muse exigiría pegar un token de PocketBase a mano: vale
-para probar, pero no es la experiencia de «conectar con GitHub/Spotify» ni
-debe serlo (token largo, sin scopes, sin revocación fina). Para que
-cualquier persona conecte su Muse con su cuenta de Neto hace falta montar
-un **authorization server OAuth 2.1** delante de este MCP. PocketBase no
-puede hacer ese papel (es cliente OAuth de terceros, no proveedor), así que
-sería código nuevo, en este mismo servicio o en uno hermano:
+La app Neto ya trae entrada con Google (`src/Login.tsx` usa
+`authWithOAuth2({provider: "google"})` y el botón solo aparece si PocketBase
+tiene el proveedor activado). `infra/pb-schema.mjs` no configura proveedores,
+así que activarlo es un paso de admin, no de código. Este MCP reutiliza ese
+puente en vez de crear un cliente Google propio: **no hay
+`GOOGLE_CLIENT_ID/SECRET` en este servicio**; las credenciales de Google van
+en PocketBase, que es quien verifica el id_token.
 
-1. **Discovery del recurso protegido** (RFC 9728):
-   `GET /.well-known/oauth-protected-resource` en `mcp-neto.javistudio.dev`
-   anunciando el authorization server y los scopes. Y el 401 de `/mcp`
-   llevando `WWW-Authenticate: Bearer resource_metadata="…"` (en
-   `src/server.ts` ya está señalado dónde).
-2. **Metadata del authorization server** (RFC 8414):
-   `/.well-known/oauth-authorization-server` con endpoints de autorización
-   y token, PKCE S256 obligatorio y registro dinámico de clientes
-   (RFC 7591) o documentos de identidad de cliente, según lo que pida el
-   cliente MCP que se conecte.
-3. **Pantalla de login y consentimiento de Neto**: la persona entra con su
-   correo y contraseña de Neto (se verifican contra PocketBase con
-   `auth-with-password` en el servidor; la contraseña no se guarda nunca),
-   ve qué scopes concede y acepta.
-4. **Scopes de lectura/escritura**: p. ej. `neto:read`
-   (`list_books`, `list_transactions`, `month_summary`, `list_pots`) y
-   `neto:write` (`add_transaction`). El servidor MCP debe rechazar
-   herramientas de escritura si el token solo trae lectura.
-5. **Tokens MCP cortos con audiencia** (RFC 8707, `resource` =
-   `https://mcp-neto.javistudio.dev/mcp`), refresh tokens rotativos y
-   revocación. Detrás, el authorization server guarda el token de
-   PocketBase de cada usuario **cifrado en reposo** y lo usa para hablar
-   con `api-neto.javistudio.dev` como hoy hace este código; al revocar la
-   conexión se borra. Ojo: el token de PocketBase dura 90 días y
-   `auth-refresh` lo renueva, así que hay que decidir la política de
-   renovación y qué pasa si el usuario cambia su contraseña (invalida los
-   tokens: la conexión pediría volver a entrar, que es lo correcto).
-6. **Rate limiting, registro sin cabeceras `Authorization`** y pruebas con
-   dos cuentas reales (la tuya y otra) comprobando que ninguna ve los
-   libros de la otra.
+Flujo completo:
 
-Con eso hecho, conectar sería: en Muse, añadir conector personalizado con
-la URL `https://mcp-neto.javistudio.dev/mcp`, iniciar sesión con tu cuenta
-de Neto y aceptar. Cada persona con su Muse y su cuenta, sin compartir
-nada.
+1. El Muse de cada persona descubre el recurso
+   (`/.well-known/oauth-protected-resource`) y el authorization server
+   (`/.well-known/oauth-authorization-server`), se registra como cliente
+   público (`POST /register`, RFC 7591) y abre `/authorize` con PKCE S256.
+2. Neto pregunta si ya tiene cuenta o quiere crear una nueva, y redirige a
+   Google usando la authURL del proveedor Google de PocketBase
+   (`GET /api/collections/users/auth-methods`), con
+   `redirect_uri=https://mcp-neto.javistudio.dev/oauth/google/callback`.
+3. Al volver, este servidor canjea el código en PocketBase
+   (`POST /api/collections/users/auth-with-oauth2`). PocketBase enlaza
+   automáticamente con la cuenta Neto existente si el correo verificado de
+   Google coincide con el del usuario — el caso de la hermana de Javi, que
+   ya tiene cuenta: entra con su Google, se enlaza con su cuenta y sus
+   libros, sin cuenta ni libros duplicados.
+4. Si dijo «ya tengo cuenta» pero ese Google no coincide con ninguna cuenta
+   Neto, PocketBase crearía un alta vacía automática: este servidor la
+   detecta (`meta.isNew`), borra ese usuario recién creado si no tiene
+   libros y devuelve un error claro. Alta nueva solo si la persona lo pidió
+   explícitamente en el paso 2.
+5. Pantalla de consentimiento en español con los scopes `neto:read`
+   (listar libros/movimientos, resumen, botes) y `neto:write` (apuntar).
+   Una conexión solo-lectura no puede apuntar gastos.
+6. `/token` emite access token JWT de 15 min con audiencia el recurso MCP y
+   refresh token rotativo; `/revoke` corta el acceso y borra la sesión de
+   PocketBase guardada cifrada.
+
+### Pasos en Google Cloud y PocketBase (Javi)
+
+1. Google Cloud Console → APIs y servicios → Credenciales → Crear
+   credenciales → ID de cliente de OAuth → Aplicación web.
+2. En «URI de redireccionamiento autorizados» registra exactamente:
+   - `https://mcp-neto.javistudio.dev/oauth/google/callback` (este MCP)
+   - `https://api-neto.javistudio.dev/api/oauth2-redirect` (botón Google de
+     la app Neto, flujo popup de PocketBase)
+3. Copia el client ID y el client secret en el admin de PocketBase →
+   colección `users` → opciones de autenticación → OAuth2 → proveedor
+   Google: pega las credenciales y actívalo. No los pongas en este repo ni
+   en el `.env` del MCP.
+4. Comprueba en neto.javistudio.dev que aparece el botón de Google y que
+   entrar con el Google de tu cuenta te lleva a **tu** cuenta y tus libros
+   (enlazado), no a una nueva. Repite la comprobación con la cuenta de tu
+   hermana antes de darle la URL: debe ver sus libros de siempre.
+
+### Cómo conectaría su Muse tu hermana
+
+1. En su Muse añade un conector personalizado con la URL
+   `https://mcp-neto.javistudio.dev/mcp`.
+2. Su Muse la manda a Neto; marca «Ya tengo cuenta en Neto», entra con el
+   Google cuyo correo es el de su cuenta Neto y acepta los permisos.
+3. Ya puede pasarle un ticket a su Muse y los gastos caen en su libro.
+   Tú no haces nada por ella y su Muse nunca ve tu cuenta ni tú la suya.
 
 ## Desplegarlo en mcp-neto.javistudio.dev (cuando tú digas)
 
@@ -172,6 +200,11 @@ Nada de esto está hecho; es la receta:
    docker run -d --name neto-mcp --restart unless-stopped \
      -e NETO_POCKETBASE_URL=https://api-neto.javistudio.dev \
      -e NETO_TIMEZONE=Atlantic/Canary \
+     -e NETO_PUBLIC_BASE_URL=https://mcp-neto.javistudio.dev \
+     -e NETO_OAUTH_ENCRYPTION_KEY=<openssl rand -base64 32> \
+     -e NETO_OAUTH_SIGNING_KEY=<otro valor largo y aleatorio> \
+     -e NETO_ALLOW_POCKETBASE_BEARER=false \
+     -v neto-mcp-data:/app/data \
      -p 127.0.0.1:8787:8787 neto-mcp
    ```
 
@@ -179,22 +212,24 @@ Nada de esto está hecho; es la receta:
    javistudio.dev): `https://mcp-neto.javistudio.dev` → `127.0.0.1:8787`,
    sin registrar la cabecera `Authorization` en los logs y con un límite de
    peticiones razonable.
-4. Comprobar `https://mcp-neto.javistudio.dev/healthz` y un `tools/list`
-   con tu token antes de anunciar la URL a nadie.
+4. Comprobar `https://mcp-neto.javistudio.dev/healthz`, el descubrimiento
+   OAuth y el flujo completo de conexión con tu cuenta antes de anunciar
+   la URL a nadie.
 
 ## Pasos que te quedan a ti, Javi
 
-1. Revisar este código (sobre todo `src/tools.ts` y el diseño de auth).
-2. Probarlo en local con tu token contra tu cuenta y, si quieres, con una
-   segunda cuenta para ver el aislamiento entre usuarios. Verificar lo del
-   `id` determinista en tu PocketBase real con un apunte de prueba.
-3. Decidir el OAuth: montar el authorization server descrito arriba (es la
-   parte gorda) antes de darle la URL a tu hermana o a quien sea. Sin OAuth,
-   nadie debería pegar tokens de PocketBase en un cliente MCP.
-4. Desplegar en `mcp-neto.javistudio.dev` siguiendo la receta.
-5. Conectar el conector en tu Muse y probar el flujo real: foto de un
-   ticket por WhatsApp → `list_books` → `add_transaction` por línea con
-   `idempotency_key` → `month_summary`.
+1. Revisar y mergear el PR (sobre todo `src/oauth.ts` y el diseño de auth).
+2. Google Cloud + PocketBase: crear el cliente OAuth web, registrar los dos
+   redirect URI exactos de arriba y activar el proveedor Google en la
+   colección `users`. Verificar el enlazado con tu cuenta y con la de tu
+   hermana en la app antes de conectar ningún Muse.
+3. Desplegar en `mcp-neto.javistudio.dev` con claves OAuth propias, volumen
+   para el almacén y `NETO_ALLOW_POCKETBASE_BEARER=false`.
+4. Conectar tu Muse con la URL del MCP, entrar con Google y probar el
+   flujo real: foto de un ticket → `list_books` → `add_transaction` por
+   línea con `idempotency_key` → `month_summary`. Verificar de paso el `id`
+   determinista en tu PocketBase real con un apunte de prueba.
+5. Darle la URL a tu hermana para que conecte su Muse con su cuenta.
 
 ## Límites conocidos
 

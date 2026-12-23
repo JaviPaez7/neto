@@ -6,5 +6,8 @@ const server = createHttpServer(config);
 
 server.listen(port, () => {
   console.log(`neto-mcp escuchando en http://localhost:${port}/mcp`);
-  console.log(`PocketBase: ${config.pocketBaseUrl} (token por usuario, sin token compartido)`);
+  console.log(`PocketBase: ${config.pocketBaseUrl} (OAuth con Google por usuario, sin token compartido)`);
+if (!config.oauthEncryptionKey || !config.oauthSigningKey) {
+  console.warn("AVISO: faltan NETO_OAUTH_ENCRYPTION_KEY / NETO_OAUTH_SIGNING_KEY; usando claves de desarrollo. No desplegar así.");
+}
 });

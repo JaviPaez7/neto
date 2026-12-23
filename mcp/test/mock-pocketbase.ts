@@ -22,6 +22,14 @@ export function createMockPocketBase() {
     ["token-a", USER_A],
     ["token-b", USER_B],
   ]);
+  // Usuarios "registrados" en PocketBase: A y B ya tienen cuenta Neto.
+  const registeredUsers = new Map([[USER_A.email, USER_A], [USER_B.email, USER_B]]);
+  const googleAccounts: Record<string, { email: string; name: string }> = {
+    "google-code-a": { email: USER_A.email, name: USER_A.name },
+    // La hermana ya tiene cuenta Neto: su Google coincide con su email.
+    "google-code-b": { email: USER_B.email, name: USER_B.name },
+    "google-code-nueva": { email: "nueva@example.com", name: "Nueva" },
+  };
   const books: Row[] = [
     { id: BOOK_A, name: "Personal Javi", code: "SECRET1", owner: USER_A.id, members: [USER_A.id], created: "2026-01-01 00:00:00.000Z" },
     { id: BOOK_B, name: "Personal hermana", code: "SECRET2", owner: USER_B.id, members: [USER_B.id], created: "2026-01-02 00:00:00.000Z" },
@@ -68,8 +76,50 @@ export function createMockPocketBase() {
     const url = new URL(String(input));
     const method = init?.method ?? "GET";
     const headers = (init?.headers ?? {}) as Record<string, string>;
+    // --- Entrada con Google vía PocketBase (sin token previo) ---
+    if (url.pathname === "/api/collections/users/auth-methods" && method === "GET") {
+      return json(200, {
+        password: { enabled: true },
+        oauth2: {
+          enabled: true,
+          providers: [{
+            name: "google", displayName: "Google",
+            authURL: "https://accounts.google.com/o/oauth2/v2/auth?client_id=mock-client&response_type=code&scope=openid%20email%20profile&code_challenge=mock&code_challenge_method=S256&redirect_uri=",
+            codeVerifier: "mock-google-verifier", codeChallenge: "mock", codeChallengeMethod: "S256",
+          }],
+        },
+      });
+    }
+    if (url.pathname === "/api/collections/users/auth-with-oauth2" && method === "POST") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, string>;
+      const google = googleAccounts[body.code];
+      if (body.provider !== "google" || !google || body.codeVerifier !== "mock-google-verifier" || !body.redirectUrl) {
+        return json(400, { message: "Failed to authenticate." });
+      }
+      const existing = registeredUsers.get(google.email);
+      if (existing) {
+        // Enlazado automático de PocketBase por email coincidente.
+        const token = existing.id === USER_A.id ? "token-a" : "token-b";
+        return json(200, { token, record: existing, meta: { isNew: false, email: google.email, name: google.name } });
+      }
+      // Sin cuenta previa, PocketBase crea el alta (esto es lo que el MCP
+      // debe frenar si la persona dijo que ya tenía cuenta).
+      const created = { id: "usernew00000000", name: google.name, email: google.email };
+      registeredUsers.set(google.email, created);
+      usersByToken.set("token-new", created);
+      return json(200, { token: "token-new", record: created, meta: { isNew: true, email: google.email, name: google.name } });
+    }
+
     const user = usersByToken.get(headers.authorization ?? "");
     if (!user) return json(401, { message: "The request requires valid record authorization token." });
+
+    const deleteUser = /^\/api\/collections\/users\/records\/(\w+)$/.exec(url.pathname);
+    if (deleteUser && method === "DELETE") {
+      if (deleteUser[1] !== user.id) return json(404, { message: "Not found." });
+      registeredUsers.delete(user.email);
+      usersByToken.delete(headers.authorization ?? "");
+      return new Response(null, { status: 204 });
+    }
 
     if (url.pathname === "/api/collections/users/auth-refresh" && method === "POST") {
       return json(200, { token: headers.authorization, record: user });
@@ -122,5 +172,5 @@ export function createMockPocketBase() {
     return json(404, { message: "Not found." });
   };
 
-  return { fetchFn, txs, books };
+  return { fetchFn, txs, books, registeredUsers };
 }
