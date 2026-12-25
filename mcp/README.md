@@ -5,16 +5,16 @@ pensado para que cualquier Muse —el de Javi, el de su hermana, el de quien sea
 pueda apuntar gastos en **la cuenta de Neto de esa persona** pasándole un ticket
 o un extracto por WhatsApp.
 
-> **Estado (2026-12-23):** desplegado en `mcp-neto.javistudio.dev`, pero nadie
-> puede conectar hasta que Google esté activado en PocketBase. Las 23 pruebas pasan con PocketBase
-> simulado y, además, el recorrido completo (entrar, permitir, apuntar un
-> ticket, reenviarlo) se hizo en un navegador contra un PocketBase 0.39.5 real
-> y vacío, con Google simulado. Falta probarlo con Google de verdad y con Muse.
+> **Estado (2026-12-25):** se entra con el correo y la contraseña de Neto. Google
+> es opcional y sigue apagado en PocketBase. Las 26 pruebas pasan con PocketBase
+> simulado y el recorrido completo (entrar, permitir, apuntar un ticket,
+> reenviarlo) se hizo con dos cuentas contra un PocketBase 0.39.5 real y vacío,
+> una de ellas en un navegador. Falta probarlo con Muse.
 
 ## Cómo funciona el aislamiento multiusuario
 
 - Cada Muse se conecta por OAuth: descubre el MCP, manda a la persona a
-  `/authorize`, entra con Google y consiente scopes. Recibe access tokens
+  `/authorize`, entra con su cuenta de Neto y consiente scopes. Recibe access tokens
   cortos (15 min, audiencia `https://mcp-neto.javistudio.dev/mcp`) y un
   refresh token rotativo revocable.
 - Detrás, el token de PocketBase de esa persona se guarda **cifrado**
@@ -89,7 +89,7 @@ Requiere Node ≥ 20.
 ```bash
 cd mcp
 npm install
-npm test          # 23 tests: herramientas + smoke MCP + OAuth/Google mockeados
+npm test          # 26 tests: herramientas + smoke MCP + OAuth, contraseña y Google mockeados
 npm run build
 npm start         # http://localhost:8787/mcp  (salud: /healthz)
 ```
@@ -126,7 +126,27 @@ curl -s http://localhost:8787/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_books","arguments":{}}}'
 ```
 
-## OAuth con Google: que cada Muse se conecte solo
+## Entrar con el correo y la contraseña de Neto
+
+La página de `/authorize` pide el correo y la contraseña de Neto, los mismos de
+la app, y después el permiso. No depende de Google ni de ningún paso de admin.
+
+- La contraseña pasa una sola vez a PocketBase (`auth-with-password`). No se
+  guarda ni se registra, y al Muse no le llega. Lo que se guarda, cifrado, es la
+  sesión de Neto, igual que con Google.
+- El límite de intentos es el de PocketBase: 10 cada 5 minutos por IP. Por eso se
+  le reenvía la de la persona en `X-Forwarded-For`; si no, todas compartirían el
+  del contenedor. Necesita que PocketBase confíe en esa cabecera, como en
+  producción (`trustedProxy`, la IP de la derecha).
+- El fallo es el mismo exista o no la cuenta.
+- Quien no tenga cuenta la crea antes en neto.javistudio.dev, donde también se
+  recupera la contraseña. Si la cambia, hay que volver a conectar su Muse.
+- PocketBase puede mandar a la persona un correo de «nuevo acceso» al conectar.
+
+## OAuth con Google (opcional)
+
+El botón de Google solo sale en `/authorize` si PocketBase tiene el proveedor
+activado.
 
 La app Neto ya trae entrada con Google (`src/Login.tsx` usa
 `authWithOAuth2({provider: "google"})` y el botón solo aparece si PocketBase
@@ -192,13 +212,15 @@ Google. Neto lleva su propio cliente dentro de ese proyecto.
    (enlazado), no a una nueva. Repite la comprobación con la cuenta de tu
    hermana antes de darle la URL: debe ver sus libros de siempre.
 
-### Cómo conectaría su Muse tu hermana
+### Cómo conecta su Muse cada persona
 
+0. Si no tiene cuenta de Neto, la crea antes en neto.javistudio.dev y entra una
+   vez, para que se le cree el primer libro.
 1. Le pide a su Muse que cree un conector personalizado para el servidor MCP
    `https://mcp-neto.javistudio.dev/mcp`. No hay formulario: se hace hablando
    con Muse ([ayuda de Meta](https://www.meta.com/es-es/help/superintelligence/1687253048996149/)).
-2. Su Muse la manda a Neto; marca «Ya tengo cuenta en Neto», entra con el
-   Google cuyo correo es el de su cuenta Neto y acepta los permisos.
+2. Su Muse la manda a Neto; entra con su correo y su contraseña de Neto y pulsa
+   «Permitir».
 3. Ya puede pasarle un ticket a su Muse y los gastos caen en su libro.
    Tú no haces nada por ella y su Muse nunca ve tu cuenta ni tú la suya.
 
@@ -229,14 +251,15 @@ solo hay que volver a conectar cada Muse.
 
 ## Qué falta
 
-1. Poner en PocketBase el ID y el secreto del cliente «Neto - PocketBase y MCP»,
-   ya creado en Google Cloud. El proyecto está en modo Prueba, pero Neto solo pide
-   correo y perfil, y [Google exceptúa ese caso](https://support.google.com/cloud/answer/15549945):
-   no hace falta estar en la lista de usuarios de prueba. Sin confirmar con una
-   cuenta real.
-2. Comprobar en la app que su Google abre **su** cuenta y sus libros.
-3. Conectar su Muse y pasarle un ticket real.
-4. Repetir la conexión con la cuenta de su hermana.
+1. Conectar un Muse y pasarle un ticket real. Meta no documenta cómo inician
+   sesión sus conectores propios; si no abriera esta página, el plan B es una
+   clave personal por usuario.
+2. Repetirlo con las demás personas.
+3. Google, sin prisa: poner en PocketBase el ID y el secreto del cliente «Neto -
+   PocketBase y MCP», ya creado en Google Cloud. El proyecto está en modo Prueba,
+   pero Neto solo pide correo y perfil, y
+   [Google exceptúa ese caso](https://support.google.com/cloud/answer/15549945).
+   Sin confirmar con una cuenta real.
 
 ## Límites conocidos
 
