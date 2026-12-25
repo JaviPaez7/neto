@@ -7,8 +7,9 @@
  * ese usuario y las reglas de PocketBase aíslan sus libros.
  *
  * OAuth de conector (src/oauth.ts): cada persona conecta su Muse entrando
- * con Google a través del proveedor Google de PocketBase, consiente scopes
- * neto:read/neto:write y recibe access tokens cortos. El Bearer de
+ * con su correo y contraseña de Neto (o con Google, si PocketBase lo tiene
+ * encendido), consiente scopes neto:read/neto:write y recibe access tokens
+ * cortos. El Bearer de
  * PocketBase directo solo vale para pruebas locales, y hay que encenderlo con
  * NETO_ALLOW_POCKETBASE_BEARER=true.
  */
@@ -17,8 +18,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { NetoError, PocketBaseClient, type FetchFn, type SessionEvents } from "./pocketbase.js";
-import { escapeHtml, NetoOAuth, OAuthError, type Scope } from "./oauth.js";
+import { escapeHtml, LoginError, NetoOAuth, OAuthError, type Scope } from "./oauth.js";
 import { KINDS, NetoTools, SECTIONS, VARIABLE_CATS } from "./tools.js";
+
+const VERSION = "0.3.0";
 
 export interface NetoMcpConfig {
   pocketBaseUrl: string;
@@ -92,7 +95,7 @@ export function createNetoMcpServer(tools: NetoTools, scopes: Scope[] = ["neto:r
       throw new NetoError(`Esta conexión solo tiene permiso de lectura (${scopes.join(", ")}); para apuntar movimientos hace falta neto:write. Vuelve a conectar Neto aceptando escritura.`, 403);
     }
   };
-  const server = new McpServer({ name: "neto-mcp", version: "0.2.0" });
+  const server = new McpServer({ name: "neto-mcp", version: VERSION });
 
   server.registerTool(
     "list_books",
@@ -261,7 +264,65 @@ function sendHtml(res: ServerResponse, status: number, html: string, formAction 
 }
 
 function page(title: string, inner: string): string {
-  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · Neto</title><style>body{font-family:system-ui,sans-serif;margin:0;background:#f6f6f4;color:#171717;display:grid;place-items:center;min-height:100vh}.card{background:#fff;border:1px solid #ddd;border-radius:16px;padding:28px;max-width:430px;margin:20px;box-shadow:0 8px 30px rgba(0,0,0,.08)}h1{font-size:22px;margin:0 0 8px}p,li{line-height:1.5;color:#444}button{font:inherit;border:0;border-radius:10px;padding:12px 18px;cursor:pointer}.primary{background:#171717;color:#fff;width:100%;margin-top:14px}.ghost{background:#eee;width:100%;margin-top:8px}label{display:block;margin:12px 0;line-height:1.45}.err{color:#9b1c1c}</style></head><body><main class="card">${inner}</main></body></html>`;
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · Neto</title><style>body{font-family:system-ui,sans-serif;margin:0;background:#f6f6f4;color:#171717;display:grid;place-items:center;min-height:100vh}.card{background:#fff;border:1px solid #ddd;border-radius:16px;padding:28px;max-width:430px;margin:20px;box-shadow:0 8px 30px rgba(0,0,0,.08)}h1{font-size:22px;margin:0 0 8px}p,li{line-height:1.5;color:#444}button{font:inherit;border:0;border-radius:10px;padding:12px 18px;cursor:pointer}.primary{background:#171717;color:#fff;width:100%;margin-top:14px}.ghost{background:#eee;width:100%;margin-top:8px}label{display:block;margin:12px 0;line-height:1.45}.field{font:inherit;display:block;box-sizing:border-box;width:100%;margin-top:4px;padding:11px 12px;border:1px solid #bbb;border-radius:10px}.or{border-top:1px solid #ddd;margin-top:22px;padding-top:14px}.err{color:#9b1c1c}</style></head><body><main class="card">${inner}</main></body></html>`;
+}
+
+type Pending = ReturnType<NetoOAuth["peekPending"]>;
+
+/** IP de quien llama. Traefik descarta la que traiga la petición y pone la real. */
+function clientIp(req: IncomingMessage): string | undefined {
+  const forwarded = String(req.headers["x-forwarded-for"] ?? "").split(",").pop()?.trim();
+  return forwarded || req.socket.remoteAddress;
+}
+
+async function sendLogin(res: ServerResponse, oauth: NetoOAuth, pending: Pending, retry?: { email: string; error: string }) {
+  const clientName = escapeHtml(oauth.clientName(pending.client_id));
+  const pendingId = escapeHtml(pending.id);
+  const scopes = pending.scopes.map((s) => s === "neto:write"
+    ? "<li><strong>Apuntar</strong> gastos, ingresos y ahorro en tus libros.</li>"
+    : "<li><strong>Leer</strong> tus libros, movimientos y resúmenes.</li>").join("");
+  const google = await oauth.googleAvailable() ? `
+    <form class="or" method="post" action="/authorize/start">
+      <input type="hidden" name="pending_id" value="${pendingId}">
+      <p>O entra con Google. Si su correo es el de tu cuenta de Neto, se enlaza con ella y con tus libros de siempre.</p>
+      <label><input type="radio" name="intent" value="existing" checked> Ya tengo cuenta en Neto y quiero enlazarla.</label>
+      <label><input type="radio" name="intent" value="new"> No tengo cuenta en Neto y quiero crear una nueva con este Google.</label>
+      <button class="ghost" type="submit">Entrar con Google</button>
+    </form>` : "";
+  sendHtml(res, 200, page("Conectar Neto", `
+    <h1>Conectar Neto con ${clientName}</h1>
+    <p>Entra con <strong>tu cuenta de Neto</strong>, la misma de la app. Después te pediremos permiso para que ${clientName} pueda:</p>
+    <ul>${scopes}</ul>
+    ${retry ? `<p class="err" role="alert">${escapeHtml(retry.error)}</p>` : ""}
+    <form method="post" action="/authorize/password">
+      <input type="hidden" name="pending_id" value="${pendingId}">
+      <label>Correo<input class="field" type="email" name="email" autocomplete="username" required value="${escapeHtml(retry?.email ?? "")}"></label>
+      <label>Contraseña<input class="field" type="password" name="password" autocomplete="current-password" required></label>
+      <button class="primary" type="submit">Entrar</button>
+    </form>
+    <p>${clientName} no ve tu contraseña, y aquí no se guarda. ¿No tienes cuenta o no la recuerdas? Se arregla en <a href="https://neto.javistudio.dev" target="_blank" rel="noopener">neto.javistudio.dev</a>.</p>${google}`), FORM_TO_GOOGLE);
+}
+
+function sendConsent(res: ServerResponse, oauth: NetoOAuth, pending: Pending) {
+  const user = pending.user!;
+  const clientName = escapeHtml(oauth.clientName(pending.client_id));
+  const accountLine = user.is_new
+    ? `Se ha creado tu cuenta de Neto con <strong>${escapeHtml(user.email)}</strong>, como pediste.`
+    : `Has entrado como <strong>${escapeHtml(user.name || user.email)}</strong> (${escapeHtml(user.email)}), tu cuenta de Neto de siempre.`;
+  const scopes = pending.scopes.map((s) => s === "neto:write"
+    ? "<li>Apuntar gastos, ingresos y ahorro en tus libros.</li>"
+    : "<li>Leer tus libros, movimientos y resúmenes.</li>").join("");
+  sendHtml(res, 200, page("Permitir acceso", `
+    <h1>¿Permitir que ${clientName} use tu Neto?</h1>
+    <p>${accountLine}</p>
+    <p>Si aceptas, podrá:</p><ul>${scopes}</ul>
+    <p>Solo en los libros de los que eres miembro. La autorización se enviará a <strong>${escapeHtml(oauth.redirectHost(pending.redirect_uri))}</strong>. Si no has empezado tú esta conexión, pulsa Cancelar.</p>
+    <form method="post" action="/authorize/consent">
+      <input type="hidden" name="pending_id" value="${escapeHtml(pending.id)}">
+      <input type="hidden" name="csrf" value="${escapeHtml(pending.csrf ?? "")}">
+      <button class="primary" type="submit" name="decision" value="approve">Permitir</button>
+      <button class="ghost" type="submit" name="decision" value="deny">Cancelar</button>
+    </form>`), "");
 }
 
 function oauthError(res: ServerResponse, err: unknown) {
@@ -309,7 +370,7 @@ export function createHttpServer(config: NetoMcpConfig): Server {
 
     try {
       if (url.pathname === "/healthz" && req.method === "GET") {
-        sendJson(res, 200, { ok: true, service: "neto-mcp", version: "0.2.0" });
+        sendJson(res, 200, { ok: true, service: "neto-mcp", version: VERSION });
         return;
       }
       // Descubrimiento OAuth (RFC 9728 + RFC 8414)
@@ -327,22 +388,19 @@ export function createHttpServer(config: NetoMcpConfig): Server {
         return;
       }
       if (url.pathname === "/authorize" && req.method === "GET") {
-        const pending = oauth.startAuthorization(url.searchParams);
-        const clientName = escapeHtml(oauth.clientName(pending.client_id));
-        const scopes = pending.scopes.map((s) => s === "neto:write"
-          ? "<li><strong>Apuntar</strong> gastos, ingresos y ahorro en tus libros.</li>"
-          : "<li><strong>Leer</strong> tus libros, movimientos y resúmenes.</li>").join("");
-        sendHtml(res, 200, page("Conectar Neto", `
-          <h1>Conectar Neto con ${clientName}</h1>
-          <p>Entra con Google para enlazar <strong>tu cuenta de Neto</strong>. Si el correo de Google coincide con el de tu cuenta de Neto, se enlaza con esa cuenta y tus libros de siempre; no se crea ninguna cuenta duplicada.</p>
-          <ul>${scopes}</ul>
-          <form method="post" action="/authorize/start">
-            <input type="hidden" name="pending_id" value="${escapeHtml(pending.id)}">
-            <label><input type="radio" name="intent" value="existing" checked> Ya tengo cuenta en Neto y quiero enlazarla.</label>
-            <label><input type="radio" name="intent" value="new"> No tengo cuenta en Neto y quiero crear una nueva con este Google.</label>
-            <button class="primary" type="submit">Entrar con Google</button>
-          </form>
-          <p>Neto nunca ve tu contraseña de Google.</p>`), FORM_TO_GOOGLE);
+        await sendLogin(res, oauth, oauth.startAuthorization(url.searchParams));
+        return;
+      }
+      if (url.pathname === "/authorize/password" && req.method === "POST") {
+        const form = await readFormBody(req);
+        const pendingId = form.get("pending_id") ?? "";
+        const email = form.get("email") ?? "";
+        try {
+          sendConsent(res, oauth, await oauth.passwordLogin(pendingId, email, form.get("password") ?? "", clientIp(req)));
+        } catch (err) {
+          if (!(err instanceof LoginError)) throw err;
+          await sendLogin(res, oauth, oauth.peekPending(pendingId), { email, error: err.message });
+        }
         return;
       }
       if (url.pathname === "/authorize/start" && req.method === "POST") {
@@ -354,26 +412,7 @@ export function createHttpServer(config: NetoMcpConfig): Server {
         return;
       }
       if (url.pathname === "/oauth/google/callback" && req.method === "GET") {
-        const pending = await oauth.handleGoogleCallback(url.searchParams);
-        const user = pending.user!;
-        const clientName = escapeHtml(oauth.clientName(pending.client_id));
-        const accountLine = user.is_new
-          ? `Se ha creado tu cuenta de Neto con <strong>${escapeHtml(user.email)}</strong>, como pediste.`
-          : `Has entrado como <strong>${escapeHtml(user.name || user.email)}</strong> (${escapeHtml(user.email)}), tu cuenta de Neto de siempre.`;
-        const scopes = pending.scopes.map((s) => s === "neto:write"
-          ? "<li>Apuntar gastos, ingresos y ahorro en tus libros.</li>"
-          : "<li>Leer tus libros, movimientos y resúmenes.</li>").join("");
-        sendHtml(res, 200, page("Permitir acceso", `
-          <h1>¿Permitir que ${clientName} use tu Neto?</h1>
-          <p>${accountLine}</p>
-          <p>Si aceptas, podrá:</p><ul>${scopes}</ul>
-          <p>Solo en los libros de los que eres miembro. La autorización se enviará a <strong>${escapeHtml(oauth.redirectHost(pending.redirect_uri))}</strong>. Si no has empezado tú esta conexión, pulsa Cancelar.</p>
-          <form method="post" action="/authorize/consent">
-            <input type="hidden" name="pending_id" value="${escapeHtml(pending.id)}">
-            <input type="hidden" name="csrf" value="${escapeHtml(pending.csrf ?? "")}">
-            <button class="primary" type="submit" name="decision" value="approve">Permitir</button>
-            <button class="ghost" type="submit" name="decision" value="deny">Cancelar</button>
-          </form>`), "");
+        sendConsent(res, oauth, await oauth.handleGoogleCallback(url.searchParams));
         return;
       }
       if (url.pathname === "/authorize/consent" && req.method === "POST") {
@@ -424,7 +463,7 @@ export function createHttpServer(config: NetoMcpConfig): Server {
     if (!token) {
       sendJson(res, 401, {
         jsonrpc: "2.0",
-        error: { code: -32001, message: "Conecta tu cuenta de Neto con OAuth (entrada con Google) para usar este MCP." },
+        error: { code: -32001, message: "Conecta tu cuenta de Neto por OAuth para usar este MCP." },
         id: null,
       }, { "www-authenticate": wwwAuth });
       return;

@@ -1,5 +1,11 @@
 /**
- * Authorization server OAuth 2.1 del MCP de Neto, con entrada con Google.
+ * Authorization server OAuth 2.1 del MCP de Neto. Se entra con el correo y la
+ * contraseña de Neto y, si PocketBase lo tiene encendido, con Google.
+ *
+ * Correo y contraseña: la persona los escribe en la página de este servidor,
+ * que los pasa una sola vez a `POST .../auth-with-password` y se queda con el
+ * token de PocketBase, igual que con Google. La contraseña no se guarda ni se
+ * registra, y al cliente (Muse) no le llega nunca.
  *
  * Arquitectura (verificada en el repo JaviPaez7/neto el 2026-12-23):
  * - La app Neto ya entra con email/contraseña y trae botón de Google
@@ -143,6 +149,14 @@ export class OAuthError extends Error {
   }
 }
 
+/** La persona puede corregirlo y volver a intentarlo en la misma página. */
+export class LoginError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LoginError";
+  }
+}
+
 export class NetoOAuth {
   private store: StoreShape = { clients: {}, grants: {}, revoked_jtis: {} };
   private pending = new Map<string, PendingAuth>();
@@ -206,8 +220,6 @@ export class NetoOAuth {
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none"],
       scopes_supported: [...SCOPES],
-      // Entrada con Google a través del proveedor Google de PocketBase.
-      neto_google_login: true,
     };
   }
 
@@ -287,17 +299,72 @@ export class NetoOAuth {
     return this.store.clients[clientId]?.client_name ?? "tu Muse";
   }
 
-  /** URL de Google (vía PocketBase) para un pending con intención declarada. */
-  async googleLoginUrl(pendingId: string, intent: "existing" | "new"): Promise<string> {
-    const pending = this.getPending(pendingId);
-    pending.intent = intent;
-    const res = await this.fetchFn(`${this.config.pocketBaseUrl}/api/collections/users/auth-methods`);
+  /** Proveedor Google de PocketBase, o null si está apagado. */
+  private async googleProvider(): Promise<Record<string, string> | null> {
+    const res = await this.fetchFn(`${this.config.pocketBaseUrl}/api/collections/users/auth-methods`, {
+      signal: AbortSignal.timeout(5000),
+    });
     if (!res.ok) throw new OAuthError("server_error", "PocketBase de Neto no respondió al pedir métodos de entrada.", 502);
     const methods = (await res.json()) as {
       oauth2?: { enabled?: boolean; providers?: Array<Record<string, string>> };
     };
     const google = methods.oauth2?.providers?.find((p) => p.name === "google");
-    if (!methods.oauth2?.enabled || !google?.authURL) {
+    return methods.oauth2?.enabled && google?.authURL ? google : null;
+  }
+
+  /** ¿Se ofrece Google? Si no se puede saber, no: queda la contraseña. */
+  async googleAvailable(): Promise<boolean> {
+    return (await this.googleProvider().catch(() => null)) !== null;
+  }
+
+  /**
+   * Entrada con el correo y la contraseña de Neto. `clientIp` se reenvía a
+   * PocketBase para que su límite de intentos (10 cada 5 minutos) cuente por
+   * persona: sin él, todas compartirían el del contenedor.
+   */
+  async passwordLogin(pendingId: string, email: string, password: string, clientIp?: string): Promise<PendingAuth> {
+    const pending = this.getPending(pendingId);
+    const identity = email.trim();
+    if (!identity || !password) throw new LoginError("Escribe tu correo y tu contraseña de Neto.");
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (clientIp) headers["x-forwarded-for"] = clientIp;
+    const res = await this.fetchFn(`${this.config.pocketBaseUrl}/api/collections/users/auth-with-password`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ identity, password }),
+    });
+    if (res.status === 400) throw new LoginError("El correo o la contraseña no son correctos.");
+    if (res.status === 429) throw new LoginError("Demasiados intentos seguidos. Espera cinco minutos y vuelve a probar.");
+    if (res.status === 401 || res.status === 403) {
+      throw new LoginError("Neto no deja entrar a esta cuenta solo con la contraseña.");
+    }
+    const body = (await res.json().catch(() => null)) as { token?: string; record?: Record<string, unknown> } | null;
+    if (!res.ok || !body?.token || !body.record?.id) {
+      throw new OAuthError("server_error", "Neto no responde ahora mismo. Vuelve a intentarlo en un rato.", 502);
+    }
+    return this.signedIn(pending, body.token, {
+      id: String(body.record.id),
+      name: String(body.record.name ?? ""),
+      email: String(body.record.email ?? identity),
+      is_new: false,
+    });
+  }
+
+  /** Ya se sabe quién es: queda pedirle permiso. */
+  private signedIn(pending: PendingAuth, pbToken: string, user: NonNullable<PendingAuth["user"]>): PendingAuth {
+    pending.user = user;
+    pending.pb_token_enc = this.encrypt(pbToken);
+    pending.csrf = randomToken(24);
+    pending.google_state = undefined;
+    return pending;
+  }
+
+  /** URL de Google (vía PocketBase) para un pending con intención declarada. */
+  async googleLoginUrl(pendingId: string, intent: "existing" | "new"): Promise<string> {
+    const pending = this.getPending(pendingId);
+    pending.intent = intent;
+    const google = await this.googleProvider();
+    if (!google) {
       throw new OAuthError(
         "server_error",
         "La entrada con Google no está activada en PocketBase de Neto. Activa el proveedor Google en la colección users (admin de PocketBase) y vuelve a intentarlo.",
@@ -368,11 +435,7 @@ export class NetoOAuth {
         403,
       );
     }
-    pending.user = user;
-    pending.pb_token_enc = this.encrypt(body.token);
-    pending.csrf = randomToken(24);
-    pending.google_state = undefined;
-    return pending;
+    return this.signedIn(pending, body.token, user);
   }
 
   private async deleteEmptyNewUser(pbToken: string, userId: string): Promise<boolean> {
