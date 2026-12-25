@@ -323,3 +323,84 @@ test("en público no arranca sin claves propias ni almacén, y el Bearer directo
   assert.deepEqual(deploymentProblems(configFromEnv({})), []);
   assert.equal(configFromEnv(publicEnv).allowPocketBaseBearer, false);
 });
+
+/** Abre /authorize y devuelve la página de entrada con su pending_id. */
+async function openLogin(clientId: string) {
+  const { verifier, challenge } = pkce();
+  const res = await fetch(`${base}/authorize?${new URLSearchParams({
+    client_id: clientId, redirect_uri: REDIRECT, response_type: "code",
+    code_challenge: challenge, code_challenge_method: "S256", state: "estado-cliente",
+  })}`);
+  const html = await res.text();
+  return { html, verifier, pendingId: /name="pending_id" value="([^"]+)"/.exec(html)![1] };
+}
+const sendPassword = (pendingId: string, email: string, password: string, headers: Record<string, string> = {}) =>
+  fetch(`${base}/authorize/password`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+    body: new URLSearchParams({ pending_id: pendingId, email, password }),
+  });
+
+test("correo y contraseña: cada persona entra en su cuenta y solo ve sus libros", async (t) => {
+  mock.login.googleEnabled = false;
+  t.after(() => { mock.login.googleEnabled = true; });
+  const clientId = await register();
+  for (const [email, password, own, other] of [
+    ["hermana@example.com", "clave de Hermana +&ñ", BOOK_B, BOOK_A],
+    ["javi@example.com", "clave de Javi +&ñ", BOOK_A, BOOK_B],
+  ]) {
+    const { html, verifier, pendingId } = await openLogin(clientId);
+    assert.doesNotMatch(html, /Google/, "con Google apagado no se ofrece");
+    const consentPage = await sendPassword(pendingId, ` ${email} `, password);
+    assert.equal(consentPage.status, 200);
+    const consentHtml = await consentPage.text();
+    assert.match(consentHtml, /¿Permitir que Muse de prueba use tu Neto\?/);
+    assert.ok(consentHtml.includes(email) && consentHtml.includes("localhost:9999"));
+    const consent = await fetch(`${base}/authorize/consent`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ pending_id: pendingId, csrf: /name="csrf" value="([^"]+)"/.exec(consentHtml)![1], decision: "approve" }),
+      redirect: "manual",
+    });
+    const tokens = (await (await exchange(clientId, consent.headers.get("location")!, verifier)).json()) as any;
+    const ids = (await mcpCall(tokens.access_token, "list_books")).json.result.structuredContent.books.map((b: any) => b.id);
+    assert.ok(ids.includes(own) && !ids.includes(other));
+  }
+});
+
+test("contraseña mala: se queda en la página, sin repetirla ni decir si la cuenta existe", async () => {
+  const clientId = await register();
+  const { pendingId } = await openLogin(clientId);
+  const errors: string[] = [];
+  for (const email of ["javi@example.com", "nadie@example.com"]) {
+    const res = await sendPassword(pendingId, email, "clave-equivocada");
+    const html = await res.text();
+    assert.equal(res.status, 200);
+    assert.ok(!html.includes("clave-equivocada"));
+    assert.ok(html.includes(`value="${email}"`), "el correo no hay que volver a escribirlo");
+    errors.push(/role="alert">([^<]+)</.exec(html)![1]);
+  }
+  assert.equal(errors[0], errors[1]);
+  assert.match(await (await sendPassword(pendingId, "javi@example.com", "demasiados")).text(), /Espera cinco minutos/);
+  assert.match(await (await sendPassword(pendingId, '"><script>x</script>', "mala")).text(), /value="&quot;&gt;&lt;script&gt;/);
+  assert.equal((await sendPassword(pendingId, "javi@example.com", "caido")).status, 502);
+  // Tras fallar se puede acertar sin empezar de nuevo.
+  assert.match(await (await sendPassword(pendingId, "javi@example.com", "clave de Javi +&ñ")).text(), /¿Permitir que/);
+  assert.equal((await sendPassword("inventado", "javi@example.com", "clave de Javi +&ñ")).status, 400);
+});
+
+test("sin haber entrado no hay permiso que valga, y el límite de intentos cuenta por persona", async () => {
+  const clientId = await register();
+  const { pendingId } = await openLogin(clientId);
+  await sendPassword(pendingId, "javi@example.com", "mala");
+  const consent = await fetch(`${base}/authorize/consent`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ pending_id: pendingId, csrf: "", decision: "approve" }),
+    redirect: "manual",
+  });
+  assert.equal(consent.status, 400);
+  // Traefik añade la IP real al final; lo de delante lo puede inventar quien llama.
+  await sendPassword(pendingId, "javi@example.com", "mala", { "x-forwarded-for": "1.2.3.4, 203.0.113.7" });
+  assert.equal(mock.login.forwardedFor.at(-1), "203.0.113.7");
+});
