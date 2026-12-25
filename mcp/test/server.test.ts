@@ -90,5 +90,5 @@ test("sin Bearer token: 401 y no se atiende el MCP", async () => {
 test("healthz sin autenticación", async () => {
   const res = await fetch(`${base}/healthz`);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { ok: true, service: "neto-mcp", version: "0.2.0" });
+  assert.deepEqual(await res.json(), { ok: true, service: "neto-mcp", version: "0.3.0" });
 });

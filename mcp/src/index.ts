@@ -13,7 +13,7 @@ if (problems.length > 0) {
 
 createHttpServer(config).listen(port, () => {
   console.log(`neto-mcp escuchando en http://localhost:${port}/mcp`);
-  console.log(`PocketBase: ${config.pocketBaseUrl} (OAuth con Google por usuario, sin token compartido)`);
+  console.log(`PocketBase: ${config.pocketBaseUrl} (OAuth por usuario, sin token compartido)`);
   if (!config.oauthEncryptionKey || !config.oauthSigningKey) {
     console.warn("AVISO: usando claves OAuth de desarrollo. Solo vale para local.");
   }

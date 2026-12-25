@@ -52,6 +52,8 @@ export function createMockPocketBase() {
     { id: "rec000000000004", book: BOOK_A, kind: "expense", section: "fijo", name: "Parado", amount: 10, day: 1, startMonth: "2026-10", active: false, skippedMonths: [] },
   ];
   let counter = 100;
+  /** Lo que cambian los tests: Google apagado, y qué se mandó al entrar. */
+  const login = { googleEnabled: true, forwardedFor: [] as Array<string | undefined> };
 
   function tx(id: string, book: string, kind: string, amount: number, section: string, category: string, note: string, date: string): Row {
     return {
@@ -84,6 +86,7 @@ export function createMockPocketBase() {
     const headers = (init?.headers ?? {}) as Record<string, string>;
     // --- Entrada con Google vía PocketBase (sin token previo) ---
     if (url.pathname === "/api/collections/users/auth-methods" && method === "GET") {
+      if (!login.googleEnabled) return json(200, { password: { enabled: true }, oauth2: { enabled: false, providers: [] } });
       return json(200, {
         password: { enabled: true },
         oauth2: {
@@ -95,6 +98,15 @@ export function createMockPocketBase() {
           }],
         },
       });
+    }
+    if (url.pathname === "/api/collections/users/auth-with-password" && method === "POST") {
+      login.forwardedFor.push(headers["x-forwarded-for"]);
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, string>;
+      if (body.password === "demasiados") return json(429, { message: "Too Many Requests." });
+      if (body.password === "caido") return json(500, { message: "Something went wrong." });
+      const known = registeredUsers.get(body.identity);
+      if (!known || body.password !== `clave de ${known.name} +&ñ`) return json(400, { message: "Failed to authenticate." });
+      return json(200, { token: known.id === USER_A.id ? "token-a" : "token-b", record: known });
     }
     if (url.pathname === "/api/collections/users/auth-with-oauth2" && method === "POST") {
       const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, string>;
@@ -186,5 +198,5 @@ export function createMockPocketBase() {
     return json(404, { message: "Not found." });
   };
 
-  return { fetchFn, txs, books, recurrings, registeredUsers, usersByToken };
+  return { fetchFn, txs, books, recurrings, registeredUsers, usersByToken, login };
 }
