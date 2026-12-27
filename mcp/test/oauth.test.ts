@@ -404,3 +404,52 @@ test("sin haber entrado no hay permiso que valga, y el límite de intentos cuent
   await sendPassword(pendingId, "javi@example.com", "mala", { "x-forwarded-for": "1.2.3.4, 203.0.113.7" });
   assert.equal(mock.login.forwardedFor.at(-1), "203.0.113.7");
 });
+
+const csrfIn = (html: string) => /name="csrf" value="([^"]+)"/.exec(html)![1];
+const sendConsent = (pendingId: string, csrf: string, decision = "approve") =>
+  fetch(`${base}/authorize/consent`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ pending_id: pendingId, csrf, decision }),
+    redirect: "manual",
+  });
+
+test("doble clic en «Entrar»: aunque el primer envío acabe tarde, «Permitir» funciona", async () => {
+  const clientId = await register();
+  const { pendingId, verifier } = await openLogin(clientId);
+  let release!: () => void;
+  mock.login.holdNext = new Promise((resolve) => { release = resolve; });
+  const seen = mock.login.forwardedFor.length;
+  const slow = sendPassword(pendingId, "javi@example.com", "clave de Javi +&ñ");
+  while (mock.login.forwardedFor.length === seen) await new Promise((r) => setTimeout(r, 5));
+  // El navegador se queda con la página del segundo envío.
+  const csrf = csrfIn(await (await sendPassword(pendingId, "javi@example.com", "clave de Javi +&ñ")).text());
+  release();
+  await slow;
+  const consent = await sendConsent(pendingId, csrf);
+  assert.equal(consent.status, 302);
+  assert.equal((await exchange(clientId, consent.headers.get("location")!, verifier)).status, 200);
+});
+
+test("doble clic en «Permitir»: el segundo lleva al mismo sitio y el código sigue siendo de un solo uso", async () => {
+  const clientId = await register();
+  const { pendingId, verifier } = await openLogin(clientId);
+  const csrf = csrfIn(await (await sendPassword(pendingId, "javi@example.com", "clave de Javi +&ñ")).text());
+  const location = (await sendConsent(pendingId, csrf)).headers.get("location")!;
+  const again = await sendConsent(pendingId, csrf);
+  assert.equal(again.status, 302);
+  assert.equal(again.headers.get("location"), location);
+  assert.equal((await sendConsent(pendingId, "otro")).status, 400);
+  assert.equal((await sendConsent(pendingId, csrf, "deny")).status, 400, "Cancelar no puede acabar en permiso");
+  assert.equal((await exchange(clientId, location, verifier)).status, 200);
+  assert.equal((await exchange(clientId, location, verifier)).status, 400);
+});
+
+test("si después entra otra cuenta, la página de permiso de la primera ya no vale", async () => {
+  const clientId = await register();
+  const { pendingId } = await openLogin(clientId);
+  const csrfJavi = csrfIn(await (await sendPassword(pendingId, "javi@example.com", "clave de Javi +&ñ")).text());
+  const csrfHermana = csrfIn(await (await sendPassword(pendingId, "hermana@example.com", "clave de Hermana +&ñ")).text());
+  assert.equal((await sendConsent(pendingId, csrfJavi)).status, 400);
+  assert.equal((await sendConsent(pendingId, csrfHermana)).status, 302);
+});
