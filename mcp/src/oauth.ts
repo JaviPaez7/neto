@@ -161,6 +161,8 @@ export class NetoOAuth {
   private store: StoreShape = { clients: {}, grants: {}, revoked_jtis: {} };
   private pending = new Map<string, PendingAuth>();
   private codes = new Map<string, AuthCode>();
+  /** Permisos ya contestados, un minuto: ver `decide`. */
+  private decided = new Map<string, { csrf: string; approved: boolean; location: string }>();
   private readonly encKey: Buffer;
   private readonly fetchFn: FetchFn;
 
@@ -350,11 +352,17 @@ export class NetoOAuth {
     });
   }
 
-  /** Ya se sabe quién es: queda pedirle permiso. */
+  /**
+   * Ya se sabe quién es: queda pedirle permiso. Un doble clic en «Entrar» manda
+   * dos entradas a la vez, y la que descarta el navegador puede acabar la
+   * última: si es la misma persona se conserva el csrf, o la página que está
+   * viendo dejaría de valer. Si es otra se cambia, para que nadie dé permiso
+   * con una página que enseña una cuenta distinta.
+   */
   private signedIn(pending: PendingAuth, pbToken: string, user: NonNullable<PendingAuth["user"]>): PendingAuth {
+    if (!pending.csrf || pending.user?.id !== user.id) pending.csrf = randomToken(24);
     pending.user = user;
     pending.pb_token_enc = this.encrypt(pbToken);
-    pending.csrf = randomToken(24);
     pending.google_state = undefined;
     return pending;
   }
@@ -456,8 +464,26 @@ export class NetoOAuth {
     }
   }
 
+  /**
+   * Cierra la petición y recuerda la respuesta un minuto. Con un doble clic el
+   * navegador descarta la primera respuesta y solo sigue la segunda, que tiene
+   * que llevar al mismo sitio. No abre nada: el código sigue siendo de un uso.
+   */
+  private decide(pending: PendingAuth, approved: boolean, location: string): string {
+    this.pending.delete(pending.id);
+    this.decided.set(pending.id, { csrf: pending.csrf!, approved, location });
+    setTimeout(() => this.decided.delete(pending.id), 60_000).unref();
+    return location;
+  }
+  private alreadyDecided(pendingId: string, csrf: string, approved: boolean): string | undefined {
+    const previous = this.decided.get(pendingId);
+    return previous?.approved === approved && safeEqual(previous.csrf, csrf) ? previous.location : undefined;
+  }
+
   /** Consentimiento aceptado: emite el código de autorización. */
   approveConsent(pendingId: string, csrf: string): string {
+    const repeated = this.alreadyDecided(pendingId, csrf, true);
+    if (repeated) return repeated;
     const pending = this.getPending(pendingId);
     if (!pending.user || !pending.pb_token_enc || !pending.csrf || !safeEqual(pending.csrf, csrf)) {
       throw new OAuthError("invalid_request", "Consentimiento no válido o caducado. Vuelve a empezar.");
@@ -485,24 +511,24 @@ export class NetoOAuth {
       grant_id: grant.id,
       expires_at: Date.now() + 5 * 60_000,
     });
-    this.pending.delete(pending.id);
     this.save();
     const redirect = new URL(pending.redirect_uri);
     redirect.searchParams.set("code", code);
     if (pending.state) redirect.searchParams.set("state", pending.state);
-    return redirect.toString();
+    return this.decide(pending, true, redirect.toString());
   }
 
   denyConsent(pendingId: string, csrf: string): string {
+    const repeated = this.alreadyDecided(pendingId, csrf, false);
+    if (repeated) return repeated;
     const pending = this.getPending(pendingId);
     if (!pending.csrf || !safeEqual(pending.csrf, csrf)) {
       throw new OAuthError("invalid_request", "Consentimiento no válido o caducado.");
     }
-    this.pending.delete(pending.id);
     const redirect = new URL(pending.redirect_uri);
     redirect.searchParams.set("error", "access_denied");
     if (pending.state) redirect.searchParams.set("state", pending.state);
-    return redirect.toString();
+    return this.decide(pending, false, redirect.toString());
   }
 
   private getPending(id: string): PendingAuth {

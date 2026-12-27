@@ -52,8 +52,13 @@ export function createMockPocketBase() {
     { id: "rec000000000004", book: BOOK_A, kind: "expense", section: "fijo", name: "Parado", amount: 10, day: 1, startMonth: "2026-10", active: false, skippedMonths: [] },
   ];
   let counter = 100;
-  /** Lo que cambian los tests: Google apagado, y qué se mandó al entrar. */
-  const login = { googleEnabled: true, forwardedFor: [] as Array<string | undefined> };
+  /** Lo que cambian los tests: Google apagado, una entrada lenta, y qué se mandó al entrar. */
+  const login = {
+    googleEnabled: true,
+    forwardedFor: [] as Array<string | undefined>,
+    /** La próxima entrada no contesta hasta que esto se cumpla. */
+    holdNext: undefined as Promise<void> | undefined,
+  };
 
   function tx(id: string, book: string, kind: string, amount: number, section: string, category: string, note: string, date: string): Row {
     return {
@@ -101,6 +106,9 @@ export function createMockPocketBase() {
     }
     if (url.pathname === "/api/collections/users/auth-with-password" && method === "POST") {
       login.forwardedFor.push(headers["x-forwarded-for"]);
+      const held = login.holdNext;
+      login.holdNext = undefined;
+      await held;
       const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, string>;
       if (body.password === "demasiados") return json(429, { message: "Too Many Requests." });
       if (body.password === "caido") return json(500, { message: "Something went wrong." });
