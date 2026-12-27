@@ -21,7 +21,7 @@ import { NetoError, PocketBaseClient, type FetchFn, type SessionEvents } from ".
 import { escapeHtml, LoginError, NetoOAuth, OAuthError, type Scope } from "./oauth.js";
 import { KINDS, NetoTools, SECTIONS, VARIABLE_CATS } from "./tools.js";
 
-const VERSION = "0.3.0";
+const VERSION = "0.3.1";
 
 export interface NetoMcpConfig {
   pocketBaseUrl: string;
