@@ -1,67 +1,105 @@
 /* Login: pantalla de acceso, registro y recuperación */
 
+/* El corte tiene 8° (0,14 = tan 8°), como la tarjeta de Puerta.tsx. */
 .gate {
-  min-height: 100vh;
-  display: grid;
-  place-items: center;
-  width: min(24.5rem, calc(100% - 2rem));
-  margin: 0 auto;
-  padding: 2rem 0;
-  position: relative;
+  min-height: 100dvh;
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
 }
 
-.gate::before {
-  content: "";
-  position: fixed;
-  top: 20%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: 320px;
-  height: 320px;
-  background: radial-gradient(circle, rgba(123, 97, 255, 0.12) 0%, rgba(62, 123, 250, 0.04) 50%, transparent 70%);
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 0;
+.gate-art,
+.gate-art svg {
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - min(14vw, 7rem)), 0 100%);
+}
+
+.gate-art {
+  flex-shrink: 0;
+  height: 10rem;
+  overflow: hidden;
+  background: var(--grad);
+}
+
+/* 10 px menos: el filo de color separa la tarjeta de la página en el móvil. */
+.gate-art svg {
+  display: block;
+  width: 100%;
+  height: calc(100% - 10px);
 }
 
 .gate-card {
-  position: relative;
-  z-index: 1;
   display: grid;
+  align-content: center;
   gap: 1.15rem;
-  background: var(--card);
-  border: var(--card-border);
-  box-shadow: var(--sombra);
-  border-radius: 28px;
-  padding: 2.25rem 1.75rem;
-  backdrop-filter: blur(16px);
+  flex: 1;
+  width: min(25rem, calc(100% - 3rem));
+  margin: 0 auto;
+  padding: 0.75rem 0 2rem;
+}
+
+.gate-header {
+  display: grid;
+  gap: 0.9rem;
 }
 
 .gate-brand {
   display: flex;
-  justify-content: center;
-  margin-bottom: 0.25rem;
-}
-
-.gate-header {
-  text-align: center;
-  display: grid;
+  align-items: center;
   gap: 0.35rem;
+  margin-left: -0.45rem;
+  font-size: 1.35rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
 }
 
 .gate-card h1 {
   margin: 0;
-  font-size: 2.2rem;
+  font-size: 1.6rem;
   font-weight: 800;
   letter-spacing: -0.03em;
-  line-height: 1;
+  line-height: 1.15;
+  text-wrap: balance;
 }
 
 .gate-card .lede {
   margin: 0;
-  font-size: 0.9rem;
-  line-height: 1.4;
+  font-size: 0.95rem;
+  line-height: 1.5;
   color: var(--muted);
+}
+
+@media (min-width: 640px) and (max-width: 1023px) {
+  .gate-art {
+    height: 16rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  .gate {
+    display: grid;
+    grid-template-columns: minmax(26rem, 5fr) 7fr;
+  }
+
+  .gate-art {
+    order: 2;
+    position: sticky;
+    top: 0;
+    height: 100dvh;
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 14dvh 100%);
+  }
+
+  .gate-art svg {
+    height: 100%;
+    clip-path: none;
+  }
+
+  .gate-card {
+    padding: 2.5rem 0;
+  }
+
+  .gate-card h1 {
+    font-size: 1.85rem;
+  }
 }
 
 .gate-tabs {
