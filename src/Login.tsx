@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { NetoBrandIcon } from "./icons";
+import { Cabecera, Puerta } from "./Puerta";
 import { pb } from "./lib/pb";
 
 type Modo = "entrar" | "crear" | "olvidada";
@@ -93,12 +93,9 @@ export default function Login({ onIn }: { onIn: () => void }) {
   // correo. Se dice sin confirmar si esa cuenta existe, que es de quien sea.
   if (modo === "olvidada" && enviado) {
     return (
-      <div className="gate">
+      <Puerta>
         <div className="gate-card">
-          <div className="gate-brand">
-            <NetoBrandIcon size={44} />
-          </div>
-          <h1>Neto</h1>
+          <Cabecera titulo="Mira tu correo" />
           <p className="lede">
             Si ese correo tiene cuenta, ya va camino un enlace para poner una
             contraseña nueva. Vale durante media hora.
@@ -109,26 +106,14 @@ export default function Login({ onIn }: { onIn: () => void }) {
             </button>
           </p>
         </div>
-      </div>
+      </Puerta>
     );
   }
 
   return (
-    <div className="gate">
+    <Puerta>
       <form className="gate-card" onSubmit={submit}>
-        <div className="gate-brand">
-          <NetoBrandIcon size={44} />
-        </div>
-        <div className="gate-header">
-          <h1>Neto</h1>
-          <p className="lede">
-            {modo === "entrar"
-              ? "Control financiero mensual, claro y directo."
-              : modo === "crear"
-                ? "Crea tu cuenta y empieza a apuntar."
-                : "Recupera el acceso a tu cuenta."}
-          </p>
-        </div>
+        <Cabecera titulo={TITULO[modo]} />
 
         {modo !== "olvidada" && (
           <div className="gate-tabs" role="tablist" aria-label="Modo de acceso">
@@ -151,6 +136,18 @@ export default function Login({ onIn }: { onIn: () => void }) {
               Registrarse
             </button>
           </div>
+        )}
+
+        {conGoogle && modo !== "olvidada" && (
+          <>
+            <button type="button" className="ghost google-btn" onClick={entrarConGoogle} disabled={busy}>
+              <MarcaGoogle />
+              <span>Continuar con Google</span>
+            </button>
+            <p className="gate-o">
+              <span>o con tu correo</span>
+            </p>
+          </>
         )}
 
         {modo === "crear" && (
@@ -196,18 +193,6 @@ export default function Login({ onIn }: { onIn: () => void }) {
           {busy ? OCUPADO[modo] : LISTO[modo]}
         </button>
 
-        {conGoogle && modo !== "olvidada" && (
-          <>
-            <p className="gate-o">
-              <span>o continuar con</span>
-            </p>
-            <button type="button" className="ghost google-btn" onClick={entrarConGoogle} disabled={busy}>
-              <MarcaGoogle />
-              <span>Google</span>
-            </button>
-          </>
-        )}
-
         <div className="gate-foot">
           {modo === "entrar" ? (
             <button type="button" className="text-btn" onClick={() => cambiarModo("olvidada")}>
@@ -222,9 +207,15 @@ export default function Login({ onIn }: { onIn: () => void }) {
           )}
         </div>
       </form>
-    </div>
+    </Puerta>
   );
 }
+
+const TITULO: Record<Modo, string> = {
+  entrar: "Control financiero mensual, claro y directo.",
+  crear: "Crea tu cuenta y empieza a apuntar.",
+  olvidada: "Recupera el acceso a tu cuenta.",
+};
 
 /**
  * La «G» de Google, con sus colores. Es la única cosa dibujada aquí que no

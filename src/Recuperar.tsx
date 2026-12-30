@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { pb } from "./lib/pb";
+import { Cabecera, Puerta } from "./Puerta";
 
 /**
  * La pantalla a la que lleva el enlace del correo. Vive fuera del login: quien
@@ -42,14 +43,15 @@ export default function Recuperar({ token }: { token: string }) {
   }
 
   return (
-    <div className="gate">
+    <Puerta>
       <form className="gate-card" onSubmit={submit}>
-        <h1>Neto</h1>
-        <p className="lede">
-          {state === "done"
-            ? "Hecho. Entra con la contraseña nueva."
-            : "Pon una contraseña nueva y ya está."}
-        </p>
+        <Cabecera
+          titulo={
+            state === "done"
+              ? "Hecho. Entra con la contraseña nueva."
+              : "Pon una contraseña nueva y ya está."
+          }
+        />
 
         {state !== "done" && (
           <label>
@@ -87,6 +89,6 @@ export default function Recuperar({ token }: { token: string }) {
           </button>
         </p>
       </form>
-    </div>
+    </Puerta>
   );
 }
