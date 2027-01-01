@@ -1,0 +1,26 @@
+# Pasa en cada PR lo mismo que el despliegue, más las pruebas de navegador.
+# No usa secretos ni habla con ningún servidor: el PocketBase es inventado.
+name: Pruebas
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run test:e2e

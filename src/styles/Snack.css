@@ -28,10 +28,11 @@
   }
 }
 
+/* En dos líneas si hace falta: lo último que dice es el importe, y es lo que hay
+   que poder comprobar. */
 .snack-msg {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .snack-action {

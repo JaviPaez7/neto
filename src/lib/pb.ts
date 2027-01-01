@@ -14,8 +14,15 @@ pb.autoCancellation(false);
 // Si el servidor dice que la sesión ya no vale (token caducado, cuenta
 // borrada), se cierra sesión y se ve la pantalla de entrada. Sin esto la app
 // se queda enseñando un error del que no se sale.
+//
+// Y si una respuesta se corta a medias, que con mala cobertura pasa, el cliente
+// la da por buena y vacía: un libro sin movimientos, un apunte sin id. Eso no es
+// una respuesta. Se trata como lo que es, un fallo de conexión.
 pb.afterSend = (response, data) => {
   if (response.status === 401 && pb.authStore.isValid) pb.authStore.clear();
+  if (response.status !== 204 && Object.keys(data ?? {}).length === 0) {
+    throw new Error("Respuesta incompleta");
+  }
   return data;
 };
 

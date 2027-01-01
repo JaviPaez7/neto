@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { IconExpense, IconIncome, IconSaving } from "./icons";
 import { classifySection, classifyVariableCategory, shouldRepeat } from "./lib/classify";
-import { parseAmount } from "./lib/format";
+import { parseAmount, parseTarget } from "./lib/format";
 import type { ComposerState } from "./lib/useComposer";
 import type { EntryDraft, Kind, SavingPot } from "./lib/types";
 import { VARIABLE_CATS } from "./lib/types";
@@ -15,10 +15,11 @@ export default function Composer({
   composer: ComposerState;
   pots: SavingPot[];
   busy: boolean;
-  onSubmit: (form: EntryDraft) => Promise<{ potId: string } | null>;
+  onSubmit: (form: EntryDraft) => { potId: string } | null;
 }) {
   const { form, patch, reset, potOpen, setPotOpen } = composer;
   const [importeMal, setImporteMal] = useState(false);
+  const [metaMal, setMetaMal] = useState(false);
 
   // Lo que se escribe decide la sección y la categoría: "Netflix" es una
   // suscripción y se repetirá sola, "Mercadona" es comida y no.
@@ -41,7 +42,9 @@ export default function Composer({
     });
   }
 
-  async function submit(e: FormEvent) {
+  // Sin esperas por medio: el formulario se vacía en el mismo toque, y un
+  // segundo toque seguido ya no encuentra nada que apuntar otra vez.
+  function submit(e: FormEvent) {
     e.preventDefault();
     // Un importe que no vale (vacío, cero, letras) hacía que Guardar no
     // hiciera nada y no dijera nada. Ahora lo dice justo debajo del campo.
@@ -49,7 +52,11 @@ export default function Composer({
       setImporteMal(true);
       return;
     }
-    const hecho = await onSubmit(form);
+    if (form.kind === "saving" && form.newPotName && parseTarget(form.newPotTarget) == null) {
+      setMetaMal(true);
+      return;
+    }
+    const hecho = onSubmit(form);
     if (hecho) {
       setImporteMal(false);
       reset(hecho.potId);
@@ -127,12 +134,16 @@ export default function Composer({
             aria-invalid={importeMal}
             required
           />
-          {importeMal && <span className="field-error">Pon un importe mayor que cero.</span>}
+          {importeMal && (
+            <span className="field-error">Pon un importe mayor que cero, como 12,50 o 1250.</span>
+          )}
         </label>
         <label>
           Fecha
           <input
             type="date"
+            min="2000-01-01"
+            max="2099-12-31"
             value={form.date}
             onChange={(e) => patch({ date: e.target.value })}
             required
@@ -213,6 +224,7 @@ export default function Composer({
                   value={form.newPotName}
                   onChange={(e) => patch({ newPotName: e.target.value })}
                   placeholder="Emergencia, viaje…"
+                  maxLength={60}
                   required
                 />
               </label>
@@ -221,9 +233,14 @@ export default function Composer({
                 <input
                   inputMode="decimal"
                   value={form.newPotTarget}
-                  onChange={(e) => patch({ newPotTarget: e.target.value })}
-                  placeholder="1.000"
+                  onChange={(e) => {
+                    setMetaMal(false);
+                    patch({ newPotTarget: e.target.value });
+                  }}
+                  aria-invalid={metaMal}
+                  placeholder="1000"
                 />
+                {metaMal && <span className="field-error">No entiendo esa meta. Prueba con 1000.</span>}
               </label>
             </div>
           )}

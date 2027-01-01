@@ -39,23 +39,28 @@ body {
   border-radius: 99px;
 }
 
-/* Armazón principal centrado */
+/* Armazón principal centrado. Las columnas van con `minmax(0, 1fr)`: con el
+   ancho automático de una rejilla, lo que no cabe en una tarjeta ensancha la
+   página entera y en el móvil se corta todo lo de la derecha. */
 .shell {
   width: min(560px, calc(100% - 2rem));
   margin: 0 auto;
   padding: 1.5rem 0 4rem;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.15rem;
 }
 
 .stage,
 .desk-grid {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.15rem;
 }
 
 .desk-col {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.15rem;
   align-content: start;
 }

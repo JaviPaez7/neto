@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { parseAmount } from "./lib/format";
-import type { Recurring, SavingPot, Section, Tx } from "./lib/types";
+import type { NewTx, Recurring, SavingPot, Section, Tx } from "./lib/types";
 import { VARIABLE_CATS } from "./lib/types";
 
 /**
@@ -13,13 +13,15 @@ export default function EditTx({
   pots,
   busy,
   onSave,
+  onStop,
   onCancel,
 }: {
   tx: Tx;
   rule?: Recurring;
   pots: SavingPot[];
   busy: boolean;
-  onSave: (cambios: Partial<Tx>, tambienLosProximos: boolean) => void;
+  onSave: (cambios: Partial<NewTx>, tambienLosProximos: boolean) => void;
+  onStop?: () => void;
   onCancel: () => void;
 }) {
   const [note, setNote] = useState(tx.note);
@@ -29,14 +31,21 @@ export default function EditTx({
   const [category, setCategory] = useState(tx.category || "Otros");
   const [potId, setPotId] = useState(tx.potId || "");
   const [proximos, setProximos] = useState(false);
+  const [importeMal, setImporteMal] = useState(false);
 
   const esGasto = tx.kind === "expense";
   const esAhorro = tx.kind === "saving";
+  // Un apunte apartado puede ir a un bote que ya no existe: hay que elegir otro.
+  const existe = (id?: string) => pots.some((pot) => pot.id === id);
+  const boteEnElAire = Boolean(tx.potId) && !existe(tx.potId);
 
   function submit(e: FormEvent) {
     e.preventDefault();
     const importe = parseAmount(amount);
-    if (importe == null) return;
+    if (importe == null) {
+      setImporteMal(true);
+      return;
+    }
     const limpio = note.trim();
     onSave(
       {
@@ -45,7 +54,7 @@ export default function EditTx({
         date,
         section: esAhorro ? "ahorro" : esGasto ? section : "variable",
         category: esGasto && section === "variable" ? category : limpio || tx.category,
-        potId: esAhorro ? potId || undefined : undefined,
+        potId: esAhorro && existe(potId) ? potId : undefined,
       },
       proximos,
     );
@@ -63,16 +72,28 @@ export default function EditTx({
           <input
             inputMode="decimal"
             value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            onChange={(e) => {
+              setImporteMal(false);
+              setAmount(e.target.value);
+            }}
+            aria-invalid={importeMal}
             required
           />
+          {importeMal && <span className="field-error">No entiendo ese importe. Prueba con 12,50 o 1250.</span>}
         </label>
       </div>
 
       <div className="pair">
         <label>
           Fecha
-          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+          <input
+            type="date"
+            min="2000-01-01"
+            max="2099-12-31"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            required
+          />
         </label>
         {esGasto && (
           <label>
@@ -84,16 +105,26 @@ export default function EditTx({
             </select>
           </label>
         )}
-        {esAhorro && pots.length > 0 && (
+        {esAhorro && (pots.length > 0 || boteEnElAire) && (
           <label>
             Bote
-            <select value={potId} onChange={(e) => setPotId(e.target.value)}>
+            <select
+              value={existe(potId) ? potId : ""}
+              onChange={(e) => setPotId(e.target.value)}
+              required={boteEnElAire}
+            >
+              {!existe(tx.potId) && (
+                <option value="">{boteEnElAire ? "Elige uno" : "Sin bote"}</option>
+              )}
               {pots.map((pot) => (
                 <option key={pot.id} value={pot.id}>
                   {pot.name}
                 </option>
               ))}
             </select>
+            {pots.length === 0 && (
+              <span className="field-error">Crea antes el bote, en el apartado de Ahorro.</span>
+            )}
           </label>
         )}
       </div>
@@ -120,6 +151,20 @@ export default function EditTx({
           />
           Cambiar también los meses siguientes
         </label>
+      )}
+
+      {rule?.active && onStop && (
+        <button
+          type="button"
+          className="text-btn edit-stop"
+          disabled={busy}
+          onClick={() => {
+            const aviso = `¿«${rule.name}» deja de repetirse? Lo que ya está apuntado no cambia.`;
+            if (confirm(aviso)) onStop();
+          }}
+        >
+          Dejar de repetir cada mes
+        </button>
       )}
 
       <div className="edit-actions">

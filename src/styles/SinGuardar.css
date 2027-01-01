@@ -1,0 +1,96 @@
+/* SinGuardar: apuntes que el servidor no ha aceptado, y aviso de recuperados */
+
+.unsaved {
+  background: color-mix(in srgb, var(--negative) 9%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
+  border-radius: 24px;
+  padding: 1.25rem 1.4rem;
+  box-shadow: var(--sombra);
+}
+
+.unsaved h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.unsaved ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.unsaved li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 0.9rem;
+  padding: 0.9rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.unsaved li:last-child {
+  padding-bottom: 0;
+}
+
+.unsaved .av {
+  grid-row: 1 / span 2;
+}
+
+.unsaved strong {
+  font-size: 0.96rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.unsaved em {
+  font-size: 1.02rem;
+  font-style: normal;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.unsaved-why {
+  grid-column: 2 / -1;
+  margin-top: 0.15rem;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.unsaved-actions,
+.unsaved .edit-tx {
+  grid-column: 1 / -1;
+  margin-top: 0.8rem;
+}
+
+.unsaved-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.unsaved-actions button {
+  min-height: 2.75rem;
+}
+
+.unsaved-actions .text-btn {
+  padding: 0 0.4rem;
+}
+
+.recovered details {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.recovered summary {
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.recovered .hint {
+  margin-bottom: 0;
+}

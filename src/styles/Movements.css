@@ -26,10 +26,16 @@
   padding: 0;
 }
 
+/* En el móvil son dos líneas: nombre e importe arriba, datos y botones debajo.
+   Con todo en una sola la fila no cabía y ensanchaba la página entera. */
 .tx-list li {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "av name amount"
+    "av meta actions";
   align-items: center;
-  gap: 0.9rem;
+  column-gap: 0.9rem;
   padding: 0.75rem 0.6rem;
   margin: 0 -0.6rem;
   border-radius: 16px;
@@ -43,6 +49,10 @@
 
 .tx-list li:last-child {
   border-bottom: 0;
+}
+
+.tx-list .av {
+  grid-area: av;
 }
 
 .av,
@@ -61,13 +71,8 @@
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
 }
 
-.tx-body {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.tx-list strong {
-  display: block;
+.tx-name {
+  grid-area: name;
   font-size: 0.96rem;
   font-weight: 600;
   letter-spacing: -0.01em;
@@ -76,24 +81,36 @@
   white-space: nowrap;
 }
 
-.tx-list .tx-body span {
-  display: block;
-  margin-top: 0.15rem;
+.tx-meta {
+  grid-area: meta;
+  align-self: start;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.4rem;
   font-size: 0.78rem;
+  line-height: 1.5;
   color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .badge {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.15rem 0.5rem;
+  padding: 0.05rem 0.45rem;
   background: var(--card-2);
   border: 1px solid var(--line);
   border-radius: 99px;
   font-size: 0.72rem;
   font-weight: 600;
   color: var(--muted);
+  white-space: nowrap;
+}
+
+.badge.pending {
+  color: var(--ink);
+  border-color: var(--accent);
 }
 
 .by {
@@ -101,45 +118,41 @@
   color: var(--muted);
 }
 
-.tx-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.65rem;
-  flex-shrink: 0;
-}
-
-.tx-right button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.35rem;
-  height: 2.35rem;
-  border: 0;
-  border-radius: 99px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  transition: all 150ms ease;
-}
-
-.tx-right button:hover {
-  color: var(--ink);
-  background: var(--card-2);
-}
-
-.tx-right em {
+.tx-amount {
+  grid-area: amount;
   font-size: 1.02rem;
   font-weight: 700;
   letter-spacing: -0.02em;
   font-style: normal;
+  text-align: right;
+  white-space: nowrap;
 }
 
-.tx-right em.pos {
+.tx-amount.pos {
   color: var(--income);
 }
 
-.tx-right em.neg {
+.tx-amount.neg {
   color: var(--ink);
+}
+
+/* 44 px por botón, que es lo que pide un dedo. El margen negativo se come el
+   aire que sobra alrededor del icono, sin encoger la zona que se toca. */
+.tx-actions {
+  grid-area: actions;
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  margin: -0.15rem -0.85rem -0.6rem 0;
+}
+
+.tx-actions .icon-btn {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+
+.tx-actions .text-btn {
+  display: none;
 }
 
 .footnote {
@@ -148,8 +161,25 @@
   color: var(--muted);
 }
 
-@media (max-width: 560px) {
-  .tx-right .text-btn {
-    display: none;
+@media (min-width: 561px) {
+  .tx-list li {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "av name amount actions"
+      "av meta amount actions";
+  }
+
+  .tx-actions {
+    gap: 0.65rem;
+    margin: 0;
+  }
+
+  .tx-actions .icon-btn {
+    width: 2.35rem;
+    height: 2.35rem;
+  }
+
+  .tx-actions .text-btn {
+    display: inline;
   }
 }

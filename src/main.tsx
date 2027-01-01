@@ -2,6 +2,15 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App.tsx";
+import { adoptLegacy } from "./lib/outbox";
+
+// Antes de pintar nada: lo que la versión anterior dejó sin enviar en este
+// móvil pasa a la cola nueva.
+try {
+  adoptLegacy();
+} catch {
+  /* no se ha borrado nada: se vuelve a intentar la próxima vez que se abra */
+}
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { IconArrowOut, IconPlus } from "./icons";
-import { formatEUR, parseAmount } from "./lib/format";
+import { formatEUR, parseAmount, parseTarget } from "./lib/format";
 import { potTotals } from "./lib/summary";
 import type { SavingPot, Tx } from "./lib/types";
 
@@ -25,7 +25,7 @@ export default function Pots({
   savingTotal: number;
   busy: boolean;
   onCreate: (name: string, target: number) => void;
-  onWithdraw: (potId: string, importe: number, nota: string) => Promise<unknown>;
+  onWithdraw: (potId: string, importe: number, nota: string) => unknown;
   onRename: (potId: string, name: string) => Promise<unknown>;
   onDelete: (potId: string) => void;
   onError: (message: string | null) => void;
@@ -39,7 +39,11 @@ export default function Pots({
     const data = new FormData(e.currentTarget);
     const name = String(data.get("name") || "").trim();
     if (!name) return;
-    const target = parseAmount(String(data.get("target") || "")) || 0;
+    const target = parseTarget(String(data.get("target") || ""));
+    if (target == null) {
+      onError("No entiendo esa meta. Escríbela como 1000 o 1250,50.");
+      return;
+    }
     e.currentTarget.reset();
     onCreate(name, target);
   }
@@ -58,11 +62,11 @@ export default function Pots({
           <div className="pair">
             <label>
               Nombre
-              <input name="name" placeholder="Fondo de emergencia" required />
+              <input name="name" placeholder="Fondo de emergencia" maxLength={60} required />
             </label>
             <label>
               Meta
-              <input name="target" inputMode="decimal" placeholder="1.000" />
+              <input name="target" inputMode="decimal" placeholder="1000" />
             </label>
           </div>
           <button type="submit" className="ghost" disabled={busy}>
@@ -111,20 +115,25 @@ export default function Pots({
                   </div>
                 )}
 
-                {sacandoDe === pot.id ? (
+                {pot.pending ? (
+                  <p className="hint">Sin enviar</p>
+                ) : sacandoDe === pot.id ? (
                   <form
                     className="pot-out"
-                    onSubmit={async (e) => {
+                    onSubmit={(e) => {
                       e.preventDefault();
                       const datos = new FormData(e.currentTarget);
                       const importe = parseAmount(String(datos.get("importe") || ""));
-                      if (importe == null) return;
+                      if (importe == null) {
+                        onError("No entiendo ese importe. Escríbelo como 12,50 o 1250.");
+                        return;
+                      }
                       if (importe > saved) {
                         onError(`En «${pot.name}» solo hay ${formatEUR(saved)}.`);
                         return;
                       }
                       const nota = String(datos.get("nota") || "").trim() || `De ${pot.name}`;
-                      if (await onWithdraw(pot.id, importe, nota)) setSacandoDe(null);
+                      if (onWithdraw(pot.id, importe, nota)) setSacandoDe(null);
                     }}
                   >
                     <div className="pair">
@@ -185,7 +194,7 @@ export default function Pots({
             <form onSubmit={nuevoBote}>
               <label>
                 Otro bote
-                <input name="name" placeholder="Nombre" required />
+                <input name="name" placeholder="Nombre" maxLength={60} required />
               </label>
               <div className="pair">
                 <label>

@@ -15,7 +15,12 @@ export type Tx = {
   createdByName?: string;
   /** Solo en el ahorro: es una retirada del bote, no un ingreso a él. */
   out?: boolean;
+  /** Aún no lo ha confirmado el servidor: solo está en este móvil. */
+  pending?: boolean;
 };
+
+/** Un movimiento sin lo que le pone el servidor. */
+export type NewTx = Omit<Tx, "id" | "createdById" | "createdByName" | "pending">;
 
 export type Recurring = {
   id: string;
@@ -34,6 +39,8 @@ export type SavingPot = {
   id: string;
   name: string;
   target: number;
+  /** Como en `Tx`: el bote va con un apunte que aún no ha salido del móvil. */
+  pending?: boolean;
 };
 
 /**
