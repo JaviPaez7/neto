@@ -4,6 +4,7 @@ import { Almacen, tokenPara } from "../../e2e/almacen";
 import { Servidor, type Registro } from "../../e2e/servidor";
 import { loadBook, materializeMonth } from "./api";
 import {
+  contentOf,
   getEntry,
   loadOutbox,
   queueCreate,
@@ -15,17 +16,21 @@ import {
 } from "./outbox";
 import { pb } from "./pb";
 import { drainOutbox } from "./sync";
-import type { Store } from "./types";
+import type { Store, Tx } from "./types";
 
 /**
- * Recorridos al azar: apuntar, corregir, borrar, recargar y abrir el mes, con la
- * red fallando de todas las formas posibles y el usuario tocando cosas mientras
- * hay envíos a medias. El libro es compartido, y el otro móvil también pone los
- * fijos del mes cuando se abre. Pase lo que pase, al volver la cobertura el
- * servidor tiene exactamente lo que el usuario dejó: ni uno menos, ni uno de
- * más, ni un importe cambiado.
+ * Recorridos al azar: apuntar, corregir, borrar, recargar y abrir un mes u otro,
+ * con la red fallando de todas las formas posibles y el usuario tocando cosas
+ * mientras hay envíos a medias. El libro es compartido: el otro móvil también
+ * pone los fijos del mes, y la otra persona cambia la categoría de algún apunte.
+ *
+ * Pase lo que pase, al volver la cobertura el servidor tiene exactamente lo que
+ * el usuario dejó: ni uno menos, ni uno de más, ni un importe cambiado. Lo de la
+ * otra persona sigue como ella lo dejó. Y un fijo nunca sale en un mes nuevo con
+ * un importe que no sea el que tiene puesto.
  */
 const MES = "2027-01";
+const SIGUIENTE = "2027-02";
 const yo = { bookId: "casa", userId: "lucia" };
 const almacen = new Almacen();
 
@@ -69,11 +74,16 @@ async function recorrido(semilla: number) {
   /** Lo que el usuario cree que tiene: el nombre de cada apunte y su importe. */
   const esperado = new Map<string, number>();
   const reglas = new Map<string, number>();
+  /** La categoría que le ha puesto la otra persona. */
+  const suyas = new Map<string, string>();
+  const contexto = () => `recorrido ${semilla}\n${diario.join("\n")}`;
   let store: Store = { v: 2, txs: [], recurrings: [], pots: [], budgets: [] };
   let cuantos = 0;
+  let toques = 0;
 
   const usuario = () => {
-    const filas = withOutbox(store, loadOutbox(), "casa").txs;
+    toques += 1;
+    const filas = withOutbox(store, loadOutbox(), "casa").txs.filter((tx) => tx.date.startsWith(MES));
     if (filas.length === 0 || azar.pasa(0.45)) {
       const note = `n${(cuantos += 1)}`;
       const amount = azar.hasta(900);
@@ -88,10 +98,13 @@ async function recorrido(semilla: number) {
     if (azar.pasa(0.6)) {
       const amount = azar.hasta(900);
       // Mientras no se ha confirmado, corregir un fijo corrige también su regla.
-      if (getEntry(tx.id)?.action === "create" && reglas.has(tx.note)) reglas.set(tx.note, amount);
-      queueEdit(yo, tx, { amount });
+      const sinConfirmar = getEntry(tx.id)?.action === "create";
+      const nextMonths = !sinConfirmar && azar.pasa(0.4);
+      if ((sinConfirmar || nextMonths) && reglas.has(tx.note)) reglas.set(tx.note, amount);
+      // Como el formulario: manda todos los campos, los haya tocado o no.
+      queueEdit(yo, tx, { ...contentOf(tx), amount }, { nextMonths });
       esperado.set(tx.note, amount);
-      diario.push(`corrige ${tx.note} a ${amount}`);
+      diario.push(`corrige ${tx.note} a ${amount}${nextMonths ? " y los siguientes" : ""}`);
     } else {
       if (getEntry(tx.id)?.action === "create") reglas.delete(tx.note);
       queueDelete(yo, tx);
@@ -111,6 +124,15 @@ async function recorrido(semilla: number) {
     }
   };
 
+  /** La otra persona cambia la categoría de algo que ya está en el servidor. */
+  const otraPersona = () => {
+    if (servidor.txs.length === 0) return;
+    const tx = azar.de(servidor.txs);
+    tx.category = `suya${diario.length}`;
+    if (tx.monthKey === MES) suyas.set(String(tx.note), tx.category as string);
+    diario.push(`la otra persona pone ${tx.note} en ${tx.category}`);
+  };
+
   Object.assign(globalThis, {
     localStorage: almacen,
     fetch: async (entrada: string, init: RequestInit) => {
@@ -125,6 +147,7 @@ async function recorrido(semilla: number) {
       };
       if (tocando && azar.pasa(0.25)) usuario(); // justo antes de que llegue
       if (tocando && azar.pasa(0.1)) otroMovil();
+      if (tocando && azar.pasa(0.08)) otraPersona();
       const falla = azar.pasa(fallos) ? azar.de(["no sale", "sin respuesta", "500", "429", "cortada"]) : "";
       diario.push(`   ${nombre} ${cuerpo?.note ?? cuerpo?.name ?? ""} ${falla}`);
       if (falla === "no sale") throw new TypeError("Failed to fetch");
@@ -142,39 +165,49 @@ async function recorrido(semilla: number) {
       onSaved: (entry, saved) => (store = withSaved(store, entry, saved)),
       onRejected: (entry) => diario.push(`APARTADO ${entry.tx.note} ${entry.rejected?.reason}`),
     });
-  /** Cerrar y volver a abrir: se lee el libro y se ponen los fijos que falten. */
-  const abrir = async () => {
+  /** Volver a abrir la app en un mes: se lee el libro y se ponen los fijos que falten. */
+  const abrir = async (mes: string) => {
+    const antes = toques;
+    let puestos: Tx[];
     try {
       store = await loadBook("casa");
-      const puestos = await materializeMonth("casa", store, MES);
-      store = { ...store, txs: puestos.reduce((txs, tx) => upsert(txs, tx), store.txs) };
+      puestos = await materializeMonth("casa", store, mes);
     } catch {
-      /* sin red se sigue con lo que había */
+      return; // sin red se sigue con lo que había
     }
+    store = { ...store, txs: puestos.reduce((txs, tx) => upsert(txs, tx), store.txs) };
+    diario.push(`abre ${mes}: pone ${puestos.map((tx) => `${tx.note} ${tx.amount}`).join(", ")}`);
+    if (toques > antes) return; // lo ha cambiado justo mientras se ponían
+    for (const tx of puestos) equal(tx.amount, reglas.get(tx.note), contexto());
   };
 
   for (let paso = 0; paso < 12; paso += 1) {
     usuario();
     await enviar();
-    if (azar.pasa(0.3)) await abrir();
+    if (azar.pasa(0.3)) await abrir(azar.pasa(0.6) ? MES : SIGUIENTE);
   }
   tocando = false;
   fallos = 0;
   await enviar();
-  await abrir();
+  await abrir(MES);
 
   const resumen = (filas: object[]) =>
     (filas as Partial<Registro>[]).map((f) => `${f.note ?? f.name} ${f.amount}`).sort();
   const quiere = [...esperado].map(([note, amount]) => `${note} ${amount}`).sort();
-  const contexto = `recorrido ${semilla}\n${diario.join("\n")}`;
-  deepEqual(resumen(servidor.txs), quiere, contexto);
-  deepEqual(resumen(store.txs), quiere, contexto);
+  const deMes = (filas: object[], mes: string) =>
+    (filas as Partial<Registro>[]).filter((f) => String(f.date).startsWith(mes));
+  deepEqual(resumen(deMes(servidor.txs, MES)), quiere, contexto());
+  deepEqual(resumen(deMes(store.txs, MES)), quiere, contexto());
   deepEqual(
     resumen(servidor.recurrings.filter((regla) => regla.active)),
     [...reglas].map(([name, amount]) => `${name} ${amount}`).sort(),
-    contexto,
+    contexto(),
   );
-  equal(loadOutbox().length, 0, contexto);
+  for (const tx of deMes(servidor.txs, MES)) {
+    const suya = suyas.get(String(tx.note));
+    if (suya) equal(tx.category, suya, contexto());
+  }
+  equal(loadOutbox().length, 0, contexto());
 }
 
 // Con pocos basta para el día a día. Para buscar a fondo: RECORRIDOS=1-5000 npm test

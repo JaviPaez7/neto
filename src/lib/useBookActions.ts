@@ -154,7 +154,8 @@ export function useBookActions({
     if (!bookId) return null;
     return run(async () => {
       const pot = await createPot(bookId, name, target);
-      setStore((prev) => ({ ...prev, pots: [...prev.pots, pot] }));
+      // Puede que una copia del libro, pedida a la vez, ya lo haya traído.
+      setStore((prev) => ({ ...prev, pots: [...prev.pots.filter((p) => p.id !== pot.id), pot] }));
       return pot;
     });
   }

@@ -41,7 +41,7 @@ export default function Pots({
     if (!name) return;
     const target = parseTarget(String(data.get("target") || ""));
     if (target == null) {
-      onError("No entiendo esa meta. Escríbela como 1.000 o 1.250,50.");
+      onError("No entiendo esa meta. Escríbela como 1000 o 1250,50.");
       return;
     }
     e.currentTarget.reset();
@@ -66,7 +66,7 @@ export default function Pots({
             </label>
             <label>
               Meta
-              <input name="target" inputMode="decimal" placeholder="1.000" />
+              <input name="target" inputMode="decimal" placeholder="1000" />
             </label>
           </div>
           <button type="submit" className="ghost" disabled={busy}>
@@ -125,7 +125,7 @@ export default function Pots({
                       const datos = new FormData(e.currentTarget);
                       const importe = parseAmount(String(datos.get("importe") || ""));
                       if (importe == null) {
-                        onError("No entiendo ese importe. Escríbelo como 12,50 o 1.250.");
+                        onError("No entiendo ese importe. Escríbelo como 12,50 o 1250.");
                         return;
                       }
                       if (importe > saved) {

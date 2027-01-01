@@ -12,6 +12,7 @@ import {
   queueCreate,
   queueDelete,
   queueEdit,
+  queuedRecurrings,
   retryEntry,
   withOutbox,
   type CreateEntry,
@@ -87,14 +88,31 @@ describe("cambiar y borrar lo que aún no ha salido", () => {
     const entry = getEntry(id) as CreateEntry;
     equal(entry.action, "create");
     deepEqual([entry.tx.amount, entry.rule?.amount, entry.rule?.day], [620, 620, 12]);
-    equal(entry.edited, false);
+    equal(entry.changes, undefined);
   });
 
-  it("si ya había salido, consta que el servidor puede tener lo de antes", () => {
+  it("si ya había salido, consta qué se corrigió después", () => {
     const { id } = queueCreate(yo, cafe);
     enviado(id);
-    queueEdit(yo, { id, ...cafe }, { amount: 3 });
-    equal((getEntry(id) as CreateEntry).edited, true);
+    queueEdit(yo, { id, ...cafe }, { ...cafe, amount: 3 });
+    queueEdit(yo, { id, ...cafe, amount: 3 }, { ...cafe, amount: 3, category: "Ocio" });
+    deepEqual(getEntry(id)?.changes, { amount: 3, category: "Ocio" });
+  });
+
+  it("de uno ya guardado solo se manda lo que cambia, y si no cambia nada, nada", () => {
+    const tx: Tx = { id: "guardado", ...cafe };
+    queueEdit(yo, tx, { ...cafe });
+    equal(loadOutbox().length, 0);
+    queueEdit(yo, tx, { ...cafe, category: "Ocio" });
+    deepEqual(getEntry("guardado")?.changes, { category: "Ocio" });
+  });
+
+  // La pantalla ya enseña su importe; no haberlo tocado no lo convierte en mío.
+  it("al corregir otra vez, lo que cambió la otra persona no cuenta como mío", () => {
+    queueEdit(yo, { id: "guardado", ...cafe }, { category: "Ocio" });
+    const conLoSuyo = { ...cafe, category: "Ocio", amount: 55 };
+    queueEdit(yo, { id: "guardado", ...conLoSuyo }, { ...conLoSuyo, note: "Cena" });
+    deepEqual(getEntry("guardado")?.changes, { category: "Ocio", note: "Cena" });
   });
 
   it("borrarlo lo quita; si ya había salido, hay que borrarlo también allí", () => {
@@ -122,6 +140,12 @@ describe("cambiar y borrar lo que aún no ha salido", () => {
     queueEdit(yo, tx, { amount: 650 });
     const entry = loadOutbox()[0];
     deepEqual([entry.tx.amount, entry.rulePatch?.amount], [650, 700]);
+  });
+
+  it("un cambio que va a un bote nuevo lleva el bote", () => {
+    const { pot } = queueCreate(yo, ahorro, { newPot: { name: "Viaje", target: 0 } });
+    queueEdit(yo, { id: "guardado", ...ahorro, potId: "piso" }, { potId: pot?.id });
+    deepEqual(getEntry("guardado")?.pot, pot);
   });
 
   it("no resucita lo que otra pestaña ya quitó", () => {
@@ -152,6 +176,15 @@ describe("lo apartado", () => {
     equal(getEntry(id)?.action, "delete");
   });
 
+  // El recibo de ese mes que tenga el servidor es otro, el bueno.
+  it("descartar un fijo que no traía su repetición no toca el del servidor", () => {
+    const { id } = queueCreate(yo, { ...cafe, recurringId: "regla" });
+    enviado(id);
+    aparta(id);
+    discardEntry(id);
+    equal(getEntry(id)?.tx.recurringId, undefined);
+  });
+
   it("descartar un cambio deja el apunte como estaba", () => {
     queueEdit(yo, { id: "guardado", ...cafe }, { amount: 3 });
     aparta("guardado");
@@ -164,6 +197,29 @@ describe("lo apartado", () => {
     aparta("guardado", 404);
     retryEntry("guardado");
     deepEqual([getEntry("guardado")?.action, getEntry("guardado")?.tx.amount], ["create", 3]);
+  });
+});
+
+describe("queuedRecurrings: los fijos que no hay que poner al abrir un mes", () => {
+  const recibo: Tx = { id: "enero", ...cafe, recurringId: "regla" };
+
+  it("el que ya tiene el suyo en la cola, en su mes y en ninguno más", () => {
+    queueDelete(yo, recibo);
+    equal(queuedRecurrings("2027-01").has("regla"), true);
+    equal(queuedRecurrings("2027-02").has("regla"), false);
+  });
+
+  // Saldría en febrero con el alquiler viejo.
+  it("el que tiene su regla pendiente de cambiar, en ningún mes", () => {
+    queueEdit(yo, recibo, { amount: 650 }, { nextMonths: true });
+    equal(queuedRecurrings("2027-02").has("regla"), true);
+  });
+
+  it("el que se está borrando entero, tampoco", () => {
+    const { id, tx, rule } = queueCreate(yo, cafe, { repeat: true });
+    enviado(id);
+    queueDelete(yo, { id, ...tx });
+    equal(queuedRecurrings("2027-02").has(rule?.id), true);
   });
 });
 
@@ -303,6 +359,13 @@ describe("adoptLegacy: la cola de la versión anterior", () => {
     deepEqual(notas().sort(), ["Café", "Perdido"]);
     const copia = JSON.parse(almacen.getItem("moneymanager.book.libro1")!) as Store;
     deepEqual(copia.txs.map((tx) => tx.note), ["Cine"]);
+  });
+
+  // El formulario de entonces no lo soltaba al pasar de Ahorro a Gasto.
+  it("le quita a un gasto el bote que no le toca", () => {
+    guarda(LEGACY_KEY, [viejo(1, { ...cafe, potId: "boteborrado0001" })]);
+    adoptLegacy();
+    equal(loadOutbox()[0].tx.potId, undefined);
   });
 
   it("recupera también el bote que se creó sin conexión", () => {

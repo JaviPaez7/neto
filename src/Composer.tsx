@@ -135,7 +135,7 @@ export default function Composer({
             required
           />
           {importeMal && (
-            <span className="field-error">Pon un importe mayor que cero, como 12,50 o 1.250.</span>
+            <span className="field-error">Pon un importe mayor que cero, como 12,50 o 1250.</span>
           )}
         </label>
         <label>
@@ -238,9 +238,9 @@ export default function Composer({
                     patch({ newPotTarget: e.target.value });
                   }}
                   aria-invalid={metaMal}
-                  placeholder="1.000"
+                  placeholder="1000"
                 />
-                {metaMal && <span className="field-error">No entiendo esa meta.</span>}
+                {metaMal && <span className="field-error">No entiendo esa meta. Prueba con 1000.</span>}
               </label>
             </div>
           )}

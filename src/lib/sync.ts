@@ -1,4 +1,5 @@
 import {
+  canSeeBook,
   createPot,
   createRecurring,
   createTx,
@@ -16,6 +17,8 @@ import {
 import {
   addRecovered,
   changeEntry,
+  changesBetween,
+  contentOf,
   getEntry,
   isLegacyId,
   loadOutbox,
@@ -27,7 +30,7 @@ import {
 } from "./outbox";
 import { pb } from "./pb";
 import { esSesionMuerta } from "./session";
-import type { Recurring } from "./types";
+import type { NewTx, Recurring } from "./types";
 
 /**
  * Manda la cola al servidor, de una en una y empezando por lo más antiguo.
@@ -55,12 +58,33 @@ let running: Promise<number> | null = null;
 
 /** Devuelve cuántos se han quedado sin enviar, sin contar los apartados. */
 export function drainOutbox(callbacks: DrainCallbacks): Promise<number> {
-  running ??= drain(callbacks)
+  running ??= inTurn(() => drain(callbacks))
     .then(() => pending().length)
     .finally(() => {
       running = null;
     });
   return running;
+}
+
+/**
+ * Con dos pestañas abiertas, la cola la vacía una cada vez: si no, un borrado
+ * hecho en esta podría adelantar al alta que la otra tiene a medias, y lo
+ * borrado volvería. Si la otra no suelta el turno (el móvil la ha dormido), se
+ * sigue sin ella.
+ */
+async function inTurn(work: () => Promise<void>) {
+  if (!navigator.locks || !AbortSignal.timeout) return work();
+  let started = false;
+  const signal = AbortSignal.timeout(25_000);
+  try {
+    await navigator.locks.request("neto.cola", { signal }, () => {
+      started = true;
+      return work();
+    });
+  } catch (error) {
+    if (started) throw error;
+    await work();
+  }
 }
 
 async function drain(callbacks: DrainCallbacks) {
@@ -108,21 +132,36 @@ async function attempt(entry: OutboxEntry, { onSaved, onRejected }: DrainCallbac
       if (now.rev === entry.rev) return null;
       // Se ha tocado mientras se enviaba: lo guardado es lo de antes, y lo nuevo
       // sale en el paso siguiente, sobre el apunte que tenga el servidor.
-      if (now.action !== "create") return now;
-      const rulePatch = now.rule ?? now.rulePatch;
-      return { ...now, id: saved.tx?.id ?? now.id, action: "update", rulePatch };
+      if (now.action !== "create" || entry.action !== "create") return now;
+      return {
+        ...now,
+        id: saved.tx?.id ?? now.id,
+        action: "update",
+        changes: changesBetween(entry.tx, now.tx),
+        rulePatch: now.rule ?? now.rulePatch,
+      };
     });
     return "done";
   } catch (error) {
+    // Ha salido de la cuenta a mitad del envío: el apunte no tiene la culpa.
+    if (!pb.authStore.isValid) return "signed-out";
     try {
       if (isTemporary(error)) return "later";
-      if (!hasReason(error) && !(await sessionAlive())) return "signed-out";
+      if (!hasReason(error)) {
+        if (!(await sessionAlive())) return "signed-out";
+        // Con sesión y con acceso al libro, un 400 sin motivo es un fallo del
+        // servidor (disco lleno, base ocupada). Ya se le pasará.
+        if (statusOf(error) === 400 && (await canSeeBook(entry.bookId))) return "later";
+      }
     } catch {
       return "later";
     }
     const rejected = { reason: reasonFor(error, entry), status: statusOf(error) };
+    const found = error instanceof Hold ? error.tx : undefined;
     // Si se ha tocado mientras tanto, lo rechazado es lo de antes: se prueba con lo nuevo.
-    changeEntry(entry.id, (now) => (now.rev === entry.rev ? { ...now, rejected } : now));
+    changeEntry(entry.id, (now) =>
+      now.rev === entry.rev ? { ...now, ...(found && { tx: found }), rejected } : now,
+    );
     const now = getEntry(entry.id);
     if (now?.rejected) onRejected(now);
     return "done";
@@ -136,19 +175,17 @@ function send(entry: OutboxEntry): Promise<Saved> {
 }
 
 async function sendCreate(entry: CreateEntry): Promise<Saved> {
-  const { id, bookId, tx: wanted } = entry;
+  const { id, bookId, tx: wanted, changes } = entry;
   if (entry.legacy && (await hasTwin(entry))) {
     throw new Hold(
       "Ya hay otro igual ese día, y puede que sea este mismo. Si son dos, dale a Reintentar; si no, bórralo.",
     );
   }
 
-  const pot = entry.pot && (await createPot(bookId, entry.pot.name, entry.pot.target, entry.pot.id));
+  const pot = await sendPot(entry);
   let rule = entry.rule && (await createRecurring(bookId, entry.rule, entry.rule.id));
-  // Si ya estaban de un intento anterior y luego se corrigió, allí sigue lo viejo.
-  if (rule && entry.rule && entry.edited && differs(rule, entry.rule, RULE_FIELDS)) {
-    rule = await patchRule(entry.rule);
-  }
+  // Si ya estaba de un intento anterior y luego se corrigió, allí sigue lo viejo.
+  if (rule && entry.rule && changes && differs(rule, entry.rule)) rule = await patchRule(entry.rule);
 
   let tx = null;
   try {
@@ -161,23 +198,45 @@ async function sendCreate(entry: CreateEntry): Promise<Saved> {
     }
     if (!tx) throw error;
   }
-  if (entry.edited && differs(tx, wanted, TX_FIELDS)) tx = await updateTx(tx.id, wanted);
+  // Si ya estaba, se le cambia lo corregido desde que salió y nada más.
+  if (changes && Object.keys(changesBetween(tx, { ...tx, ...changes })).length > 0) {
+    tx = await updateTx(tx.id, changes);
+  }
   if (entry.rulePatch) rule = await patchRule(entry.rulePatch);
   return { tx, pot, rule };
 }
 
-async function sendUpdate({ id, tx: wanted, rulePatch }: UpdateEntry): Promise<Saved> {
-  const tx = await updateTx(id, wanted);
-  return { tx, rule: rulePatch && (await patchRule(rulePatch)) };
+async function sendUpdate(entry: UpdateEntry): Promise<Saved> {
+  const { id, tx: wanted, changes = {}, leaves, rulePatch } = entry;
+  const pot = await sendPot(entry);
+  // Antes de sacar un fijo de su mes, ese mes se salta: si no, volvería a salir.
+  let rule = leaves && wanted.recurringId ? await skipMonth(wanted.recurringId, leaves) : null;
+  const tx = Object.keys(changes).length > 0 ? await updateTx(id, changes) : undefined;
+  if (rulePatch) rule = await patchRule(rulePatch);
+  return { tx, pot, rule: rule ?? undefined };
 }
 
+/** El bote que aún no estaba en el servidor, si el apunte va a uno así. */
+const sendPot = async ({ bookId, pot }: OutboxEntry) =>
+  pot && (await createPot(bookId, pot.name, pot.target, pot.id));
+
 async function sendDelete(entry: DeleteEntry): Promise<Saved> {
-  // La cola antigua solo guardaba el id: lo demás se le pregunta al servidor.
-  const tx = entry.tx.date ? entry.tx : await getTx(entry.id);
+  const { tx } = entry;
+  // La cola antigua solo guardaba el id, y el borrado puede ser de hace meses:
+  // mientras estuvo atascado el apunte siguió a la vista, y quizá se lo quedó.
+  if (!tx.date) {
+    const saved = await getTx(entry.id);
+    if (saved) {
+      throw new Hold(
+        "Lo borraste hace tiempo y aquel borrado no llegó a salir. Reintentar lo borra de verdad.",
+        contentOf(saved),
+      );
+    }
+  }
   // Primero se salta el mes y después se borra. Al revés, si se corta en medio,
   // el recibo volvería a salir la próxima vez que se abra ese mes.
-  const month = monthOf(tx?.date ?? "");
-  let rule = tx?.recurringId ? await skipMonth(tx.recurringId, month) : null;
+  const month = monthOf(tx.date ?? "");
+  let rule = tx.recurringId ? await skipMonth(tx.recurringId, month) : null;
   // Un fijo borrado antes de confirmarse no deja nada detrás: si su repetición
   // ya había llegado, el mes que viene saldría sola.
   if (rule && entry.rule) rule = await updateRecurring(rule.id, { active: false });
@@ -194,12 +253,8 @@ async function sendDelete(entry: DeleteEntry): Promise<Saved> {
   return { rule: rule ?? undefined };
 }
 
-const TX_FIELDS = ["amount", "note", "date", "section", "category", "potId"] as const;
-const RULE_FIELDS = ["amount", "name", "section", "day", "startMonth"] as const;
-
-function differs<T extends object>(a: T, b: NoInfer<Partial<T>>, fields: readonly (keyof T)[]) {
-  return fields.some((field) => (a[field] ?? "") !== (b[field] ?? ""));
-}
+const differs = (a: Recurring, b: Recurring) =>
+  (["amount", "name", "section", "day", "startMonth"] as const).some((field) => a[field] !== b[field]);
 
 function patchRule({ id, amount, name, section, day, startMonth }: Partial<Recurring> & { id: string }) {
   return updateRecurring(id, { amount, name, section, day, startMonth });
@@ -233,7 +288,14 @@ async function hasTwin({ bookId, tx, createdAt }: CreateEntry) {
 }
 
 /** Algo que apartamos nosotros, sin que lo haya rechazado el servidor. */
-class Hold extends Error {}
+class Hold extends Error {
+  /** Lo que se ha sabido del apunte al ir a enviarlo, para enseñarlo. */
+  tx?: NewTx;
+  constructor(reason: string, tx?: NewTx) {
+    super(reason);
+    this.tx = tx;
+  }
+}
 
 function isTemporary(error: unknown) {
   const status = statusOf(error);

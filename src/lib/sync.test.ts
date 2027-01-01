@@ -6,6 +6,7 @@ import { loadBook, materializeMonth } from "./api";
 import {
   LEGACY_KEY,
   adoptLegacy,
+  discardEntry,
   getEntry,
   loadOutbox,
   loadRecovered,
@@ -179,6 +180,29 @@ describe("no se pierde nada", () => {
     deepEqual(enServidor(), ["Pan 1.2"]);
   });
 
+  it("salir de la cuenta a mitad de un envío no aparta nada", async () => {
+    queueCreate(yo, cafe, { repeat: true });
+    unaVez("POST recurrings", (llegar) => {
+      const respuesta = llegar();
+      pb.authStore.clear();
+      return respuesta;
+    });
+    await enviar();
+    deepEqual(apartados, []);
+    entra("lucia");
+    equal(await enviar(), 0);
+    deepEqual([servidor.txs.length, servidor.recurrings.length], [1, 1]);
+  });
+
+  // Disco lleno, base ocupada: PocketBase contesta lo mismo que sin permiso.
+  it("un fallo del servidor sin explicación, teniendo acceso, no es culpa del apunte", async () => {
+    queueCreate(yo, cafe);
+    unaVez("POST txs", () => error(400));
+    equal(await enviar(), 1);
+    deepEqual(apartados, []);
+    equal(await enviar(), 0);
+  });
+
   it("lo apuntado con otra cuenta en el mismo móvil se queda esperándola", async () => {
     queueCreate(yo, cafe);
     entra("marcos");
@@ -212,6 +236,19 @@ describe("un rechazo no bloquea a los demás", () => {
     queueEdit(yo, { id, ...ahorro }, { potId: "viaje" });
     equal(await enviar(), 0);
     equal(servidor.txs[0].pot, "viaje");
+  });
+
+  it("un cambio a un bote que aún no ha llegado lo crea antes", async () => {
+    servidor.pon("txs", { id: "deantes", book: "casa", ...ahorro, monthKey: "2027-01" });
+    const { pot } = queueCreate(yo, ahorro, { newPot: { name: "Viaje", target: 0 } });
+    camino = sinRed;
+    await enviar();
+    queueEdit(yo, { id: "deantes", ...ahorro }, { potId: pot?.id });
+    camino = (_, llegar) => llegar();
+    equal(await enviar(), 0);
+    deepEqual(apartados, []);
+    deepEqual(servidor.txs.map((tx) => tx.pot), [pot?.id, pot?.id]);
+    equal(servidor.pots.length, 1);
   });
 
   it("si te han sacado del libro, lo dice", async () => {
@@ -308,6 +345,27 @@ describe("repetir un envío no duplica", () => {
     servidor.txs[0].amount = 2.8;
     await enviar();
     deepEqual(enServidor(), ["Café 2.8"]);
+  });
+});
+
+describe("lo que corrige la otra persona se respeta", () => {
+  it("cambiar la categoría no deshace su importe", async () => {
+    servidor.pon("txs", { id: "cena", book: "casa", ...cafe, amount: 50, monthKey: "2027-01" });
+    const enPantalla = { id: "cena", ...cafe, amount: 50 };
+    queueEdit(yo, enPantalla, { ...cafe, amount: 50, category: "Ocio" });
+    servidor.txs[0].amount = 55;
+    await enviar();
+    deepEqual([servidor.txs[0].amount, servidor.txs[0].category], [55, "Ocio"]);
+  });
+
+  it("tampoco si el apunte era mío y su respuesta se había perdido", async () => {
+    const { id } = queueCreate(yo, cafe);
+    unaVez("POST txs", perderRespuesta);
+    await enviar();
+    servidor.txs[0].amount = 2.8;
+    queueEdit(yo, { id, ...cafe }, { category: "Ocio" });
+    await enviar();
+    deepEqual([servidor.txs[0].amount, servidor.txs[0].category], [2.8, "Ocio"]);
   });
 });
 
@@ -423,6 +481,24 @@ describe("los fijos", () => {
     deepEqual([servidor.txs[0].amount, servidor.recurrings[0].amount], [45, 45]);
   });
 
+  // Si no, al reabrir enero la app lo volvería a poner y saldría en los dos meses.
+  it("pasar un recibo a otro mes no deja que vuelva a salir en el suyo", async () => {
+    queueEdit(yo, recibo(), { date: "2027-02-01" });
+    equal(await enviar(), 0);
+    deepEqual(servidor.txs.map((tx) => tx.monthKey), ["2027-02"]);
+    deepEqual(servidor.recurrings[0].skippedMonths, ["2027-01"]);
+  });
+
+  it("recuperar un recibo borrado que otro móvil ya ha repuesto le pone mi importe", async () => {
+    queueEdit(yo, recibo(), { amount: 650 });
+    servidor.txs[0].id = "repuesto";
+    await enviar();
+    match(motivo(), /borrado/);
+    retryEntry("recibo");
+    equal(await enviar(), 0);
+    deepEqual(servidor.txs.map((tx) => [tx.id, tx.amount]), [["repuesto", 650]]);
+  });
+
   // La copia del móvil puede ser de hace días.
   it("uno parado o saltado desde otro sitio no vuelve a salir al abrir el mes", async () => {
     servidor.pon("recurrings", { ...reglaDeLaLuz, kind: "expense", section: "fijo", day: 1, active: true });
@@ -493,12 +569,29 @@ describe("lo atascado con la versión anterior", () => {
     equal(servidor.txs.length, 3);
   });
 
-  it("un borrado antiguo, que solo guardaba el id, se salta también su mes", async () => {
+  const borradoAntiguo = async () => {
     servidor.pon("recurrings", reglaDeLaLuz);
     servidor.pon("txs", { id: "recibo", book: "casa", ...cafe, recurring: "regla" });
     const borrado = { id: "item", type: "deleteTx", txId: "recibo", createdAt: 1 };
     almacen.setItem(LEGACY_KEY, JSON.stringify([borrado]));
     adoptLegacy();
+    await enviar();
+  };
+
+  // Mientras estuvo atascado el apunte siguió a la vista, y quizá se lo quedó.
+  it("un borrado de hace meses no se hace por su cuenta: se pregunta, diciendo cuál es", async () => {
+    await borradoAntiguo();
+    equal(servidor.txs.length, 1);
+    deepEqual(apartados, ["Café"]);
+    match(motivo(), /borraste hace tiempo/);
+    discardEntry("recibo");
+    await enviar();
+    equal(servidor.txs.length, 1);
+  });
+
+  it("si dice que sí, se borra y su mes no vuelve", async () => {
+    await borradoAntiguo();
+    retryEntry("recibo");
     equal(await enviar(), 0);
     equal(servidor.txs.length, 0);
     deepEqual(servidor.recurrings[0].skippedMonths, ["2027-01"]);

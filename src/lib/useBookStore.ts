@@ -8,6 +8,8 @@ import type { Store, Tx } from "./types";
 /** Un cambio sobre el libro, sin más efecto que lo que devuelve. */
 export type Change = (store: Store) => Store;
 
+type Held = { bookId: string | null; store: Store; fresh: boolean };
+
 const emptyStore = (): Store => ({ v: 2, txs: [], recurrings: [], pots: [], budgets: [] });
 
 const cacheKey = (bookId: string) => `moneymanager.book.${bookId}`;
@@ -56,7 +58,11 @@ const withTxs =
  * otro aparezca sin recargar.
  */
 export function useBookStore(bookId: string | null, month: string) {
-  const [store, setWholeStore] = useState<Store>(emptyStore);
+  // El libro que se tiene en la mano va con su nombre: al pasar de uno a otro,
+  // durante un momento sigue siendo el de antes. Y se sabe si es la copia de
+  // este móvil o lo que ha dicho el servidor.
+  const [held, setHeld] = useState<Held>({ bookId: null, store: emptyStore(), fresh: false });
+  const { store } = held;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -66,7 +72,7 @@ export function useBookStore(bookId: string | null, month: string) {
   const meanwhile = useRef(new Set<Change[]>());
   const setStore = useCallback((change: Change) => {
     meanwhile.current.forEach((changes) => changes.push(change));
-    setWholeStore(change);
+    setHeld((now) => ({ ...now, store: change(now.store) }));
   }, []);
 
   const openBook = useRef(bookId);
@@ -74,23 +80,21 @@ export function useBookStore(bookId: string | null, month: string) {
   const shown = useRef(0);
 
   const refresh = useCallback(async () => {
-    if (!bookId) return null;
+    if (!bookId) return;
     const turn = ++asked.current;
     const changes: Change[] = [];
     meanwhile.current.add(changes);
     try {
-      const fresh = await loadBook(bookId);
+      const fromServer = await loadBook(bookId);
       // Llega tarde: se está mirando otro libro o ya hay una copia más nueva.
-      if (openBook.current !== bookId || turn < shown.current) return null;
+      if (openBook.current !== bookId || turn < shown.current) return;
       shown.current = turn;
-      const now = changes.reduce((current, change) => change(current), fresh);
-      setWholeStore(now);
+      const now = changes.reduce((current, change) => change(current), fromServer);
+      setHeld({ bookId, store: now, fresh: true });
       setError(null);
-      return now;
     } catch (err) {
       // Sin conexión ya lo dice su propio aviso.
       if (openBook.current === bookId && navigator.onLine) setError(friendlyError(err));
-      return null;
     } finally {
       meanwhile.current.delete(changes);
     }
@@ -98,62 +102,34 @@ export function useBookStore(bookId: string | null, month: string) {
 
   useEffect(() => {
     openBook.current = bookId;
-    if (!bookId) {
-      setWholeStore(emptyStore());
-      setLoading(false);
-      return;
-    }
-    let alive = true;
-    const cached = readCache(bookId);
-    setWholeStore(cached || emptyStore());
-    setLoading(!cached);
-
-    (async () => {
-      const fresh = await refresh();
-      if (!alive || !fresh) {
-        if (alive) setLoading(false);
-        return;
-      }
-      setLoading(false);
-      // Los fijos y suscripciones del mes que se está mirando se crean en el
-      // servidor, no solo en esta pantalla.
-      try {
-        const created = await materializeMonth(bookId, fresh, month);
-        if (alive && created.length > 0) setStore(withTxs(created));
-      } catch (err) {
-        if (alive && navigator.onLine) setError(friendlyError(err));
-      }
-    })();
-
-    return () => {
-      alive = false;
-    };
-    // `month` a propósito fuera: al cambiar de mes se materializa en su efecto.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const cached = bookId ? readCache(bookId) : null;
+    setHeld({ bookId, store: cached || emptyStore(), fresh: false });
+    setLoading(Boolean(bookId) && !cached);
+    void refresh().then(() => {
+      if (openBook.current === bookId) setLoading(false);
+    });
   }, [bookId, refresh]);
 
-  // Al moverse por los meses, rellenar los recurrentes del mes visitado.
+  // Los fijos y suscripciones del mes que se está mirando se crean en el
+  // servidor, no solo en esta pantalla. Se mira al cambiar de mes y cada vez que
+  // cambian las reglas; si no falta ninguno no se pide nada.
+  const { recurrings } = store;
   useEffect(() => {
-    if (!bookId || loading) return;
-    let alive = true;
-    (async () => {
-      try {
-        const created = await materializeMonth(bookId, store, month);
-        if (alive && created.length > 0) setStore(withTxs(created));
-      } catch (err) {
-        if (alive && navigator.onLine) setError(friendlyError(err));
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-    // Solo cuando cambia el mes: `store` cambia en cada apunte y relanzaría esto.
+    if (!bookId || held.bookId !== bookId || !held.fresh) return;
+    materializeMonth(bookId, store, month)
+      .then((created) => {
+        if (openBook.current === bookId && created.length > 0) setStore(withTxs(created));
+      })
+      .catch((err) => {
+        if (openBook.current === bookId && navigator.onLine) setError(friendlyError(err));
+      });
+    // `store` a propósito fuera: cambia en cada apunte y relanzaría esto.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [month, bookId, loading]);
+  }, [month, bookId, held.bookId, held.fresh, recurrings]);
 
   useEffect(() => {
-    writeCache(bookId || "none", store);
-  }, [store, bookId]);
+    if (held.bookId) writeCache(held.bookId, held.store);
+  }, [held]);
 
   // Cambios del otro miembro del libro, en vivo.
   useEffect(() => {

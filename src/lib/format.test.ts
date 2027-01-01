@@ -52,8 +52,13 @@ describe("parseAmount", () => {
     }
   });
 
+  it("«1,250» puede ser cualquiera de las dos cosas: se pregunta", () => {
+    equal(parseAmount("1,250"), null);
+    equal(parseTarget("1,000"), null);
+  });
+
   it("redondea a céntimos", () => {
-    equal(parseAmount("10,999"), 11);
+    equal(parseAmount("10,9999"), 11);
     equal(parseAmount("0,005"), 0.01);
   });
 

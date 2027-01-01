@@ -248,6 +248,9 @@ export async function createTx(bookId: string, tx: NewTx, id = newId()): Promise
   return toTx(record);
 }
 
+/** Si se sigue teniendo acceso a un libro. */
+export const canSeeBook = async (bookId: string) => Boolean(await findOne("books", bookId));
+
 export async function getTx(txId: string): Promise<Tx | null> {
   const record = await findOne("txs", txId, "createdBy");
   return record && toTx(record);

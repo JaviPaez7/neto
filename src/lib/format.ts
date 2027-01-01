@@ -67,6 +67,9 @@ export function clampDay(month: string, day: number) {
  * para los céntimos («12.50»), así que un punto solo separa miles si deja
  * grupos de tres cifras. Lo que no encaja se rechaza entero: quitar lo que
  * sobra y quedarse con el resto convertía «12+5» en 125 €.
+ *
+ * «1,250» tampoco se adivina. Pueden ser 1,25 € o, con el teclado del iPhone,
+ * que no tiene punto, alguien intentando poner mil doscientos cincuenta.
  */
 export function parseAmount(raw: string) {
   const text = raw
@@ -76,6 +79,7 @@ export function parseAmount(raw: string) {
     .replace(/['’´`]/g, ",");
 
   let plain: string;
+  if (/^[1-9]\d{0,2},\d{3}$/.test(text)) return null;
   if (/^[1-9]\d{0,2}([.\s]\d{3})+(,\d*)?$/.test(text)) {
     plain = text.replace(/[.\s]/g, "").replace(",", "."); // 1.250 · 1 250 · 1.250,50
   } else if (/^[1-9]\d{0,2}((,\d{3})+\.\d*|(,\d{3}){2,})$/.test(text)) {

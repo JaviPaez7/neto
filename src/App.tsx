@@ -92,18 +92,57 @@ function Money({ user }: { user: AuthUser }) {
 
   const snacks = useSnack();
   const { store, setStore, loading, error, setError, refresh } = useBookStore(bookId || null, month);
+
+  // Los libros a los que tengo acceso. Si no hay ninguno, el personal se crea
+  // solo para no recibir a nadie con una pantalla vacía. De uno en uno: dos a la
+  // vez verían la lista vacía y crearían dos.
+  const listando = useRef(false);
+  const cargarLibros = useCallback(async () => {
+    if (listando.current) return;
+    listando.current = true;
+    try {
+      let list = await listBooks();
+      if (list.length === 0) {
+        // Ojo: sin sesión válida el servidor no protesta al listar, devuelve
+        // la lista vacía. Si la sesión se murió con la app abierta, «no hay
+        // libros» es mentira y crear uno aquí solo consigue el 400 de la
+        // regla y un «Los datos no son válidos» encima de sus cuentas.
+        if (!pb.authStore.isValid) {
+          pb.authStore.clear();
+          return;
+        }
+        list = [await createBook("Mis cuentas")];
+      }
+      setBooks(list);
+      setBookId((prev) => (list.some((b) => b.id === prev) ? prev : list[0].id));
+    } catch (err) {
+      if (navigator.onLine) setError(friendlyError(err));
+    } finally {
+      listando.current = false;
+      setBooting(false);
+    }
+  }, [setError]);
+
+  useEffect(() => {
+    void cargarLibros();
+  }, [cargarLibros]);
+
   // Al volver la conexión se relee todo: los libros, si al abrir no llegaron, y
   // lo que se haya apuntado en este desde otro móvil.
-  const [vueltas, setVueltas] = useState(0);
   const alVolver = useCallback(() => {
-    setVueltas((n) => n + 1);
+    void cargarLibros();
     void refresh();
-  }, [refresh]);
+  }, [cargarLibros, refresh]);
+
   const { entries, recovered, sync } = useOutbox({
     bookId,
     setStore,
-    onRejected: ({ tx }) =>
-      snacks.queue({ msg: `Sin guardar · ${tx.note || tx.category || "un apunte"}. Mira arriba` }),
+    onRejected: ({ tx }) => {
+      // Pisar una cinta con «Deshacer» daría ese borrado por bueno. El apunte
+      // apartado ya se ve arriba.
+      if (snacks.snack?.actionLabel) return;
+      snacks.queue({ msg: `Sin guardar · ${tx.note || tx.category || "un apunte"}. Mira arriba` });
+    },
     onBack: alVolver,
   });
   const acciones = useBookActions({
@@ -160,38 +199,6 @@ function Money({ user }: { user: AuthUser }) {
     const libro = withOutbox(store, entries, bookId);
     return { ...libro, txs: libro.txs.filter((tx) => !escondidos.includes(tx.id)) };
   }, [store, entries, bookId, escondidos]);
-
-  // Al entrar: los libros a los que tengo acceso. Si no hay ninguno, el
-  // personal se crea solo para no recibir a nadie con una pantalla vacía.
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        let list = await listBooks();
-        if (list.length === 0) {
-          // Ojo: sin sesión válida el servidor no protesta al listar, devuelve
-          // la lista vacía. Si la sesión se murió con la app abierta, «no hay
-          // libros» es mentira y crear uno aquí solo consigue el 400 de la
-          // regla y un «Los datos no son válidos» encima de sus cuentas.
-          if (!pb.authStore.isValid) {
-            pb.authStore.clear();
-            return;
-          }
-          list = [await createBook("Mis cuentas")];
-        }
-        if (!alive) return;
-        setBooks(list);
-        setBookId((prev) => (list.some((b) => b.id === prev) ? prev : list[0].id));
-      } catch (err) {
-        if (alive && navigator.onLine) setError(friendlyError(err));
-      } finally {
-        if (alive) setBooting(false);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [setError, vueltas]);
 
   useEffect(() => {
     if (bookId) localStorage.setItem(BOOK_KEY, bookId);

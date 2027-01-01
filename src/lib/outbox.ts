@@ -33,6 +33,13 @@ type Base = {
   rev: number;
   /** El servidor no lo ha aceptado y espera a que su dueño decida. */
   rejected?: { reason: string; status?: number };
+  /**
+   * Solo lo que se ha corregido. Es lo único que se le cambia al servidor: lo
+   * demás puede haberlo tocado la otra persona, y mandarlo todo lo desharía.
+   */
+  changes?: Partial<NewTx>;
+  /** El bote al que va, si tampoco ha llegado: hay que crearlo antes. */
+  pot?: SavingPot;
   /** «Cambiar también los meses siguientes»: lo que hay que tocar en su regla. */
   rulePatch?: RulePatch;
 };
@@ -47,15 +54,18 @@ export type RulePatch = Pick<Recurring, "id" | "amount" | "name" | "section"> &
 export type CreateEntry = Base & {
   action: "create";
   tx: NewTx;
-  pot?: SavingPot;
   rule?: Recurring;
-  /** Se corrigió después de haber salido: el servidor puede tener lo de antes. */
-  edited?: boolean;
   /** Viene de la versión anterior, que mandaba los apuntes sin id. */
   legacy?: boolean;
 };
 
-export type UpdateEntry = Base & { action: "update"; tx: Partial<NewTx> };
+export type UpdateEntry = Base & {
+  action: "update";
+  /** Entero, para enseñarlo si se aparta y por si hay que volver a crearlo. */
+  tx: Partial<NewTx>;
+  /** El mes del que sale un fijo al cambiarle la fecha: sin saltarlo, volvería. */
+  leaves?: string;
+};
 
 export type DeleteEntry = Base & {
   action: "delete";
@@ -148,10 +158,21 @@ const fresh = ({ bookId, userId }: Owner) => ({
 });
 
 /** De un movimiento, solo lo que se le manda al servidor. */
-const contentOf = (tx: Partial<Tx>) => {
+export const contentOf = (tx: Partial<Tx>) => {
   const { kind, amount, section, category, note, date, recurringId, potId, out } = tx;
-  return { kind, amount, section, category, note, date, recurringId, potId, out } as NewTx;
+  const content = { kind, amount, section, category, note, date, recurringId, potId, out };
+  const known = Object.entries(content).filter(([, value]) => value !== undefined);
+  return Object.fromEntries(known) as NewTx;
 };
+
+/** Qué campos cambian de una versión a otra, con su valor nuevo. */
+export function changesBetween(before: Partial<NewTx>, after: Partial<NewTx>): Partial<NewTx> {
+  const fields = ["amount", "note", "date", "section", "category", "potId"] as const;
+  const changed = fields.filter((field) => (before[field] ?? "") !== (after[field] ?? ""));
+  return Object.fromEntries(changed.map((field) => [field, after[field] ?? ""]));
+}
+
+const monthOf = (date = "") => date.slice(0, 7);
 
 /** La repetición que le toca a un apunte: mismo nombre, importe y día. */
 function ruleFor(tx: NewTx, id: string): Recurring {
@@ -188,15 +209,13 @@ export function queueCreate(
   return entry;
 }
 
-function pendingPot(potId?: string): SavingPot | undefined {
-  if (!potId) return undefined;
-  const entry = loadOutbox().find((e) => e.action === "create" && e.pot?.id === potId);
-  return (entry as CreateEntry | undefined)?.pot;
-}
+const pendingPot = (potId?: string) =>
+  potId ? loadOutbox().find((entry) => entry.pot?.id === potId)?.pot : undefined;
 
 /**
  * Cambia un apunte, esté ya en el servidor o no. Sirve también para corregir
- * uno apartado, que con esto vuelve a la cola.
+ * uno apartado, que con esto vuelve a la cola. `tx` es el apunte tal como se
+ * está viendo: lo que no se haya tocado sobre eso no es un cambio.
  */
 export function queueEdit(
   owner: Owner,
@@ -206,33 +225,43 @@ export function queueEdit(
 ) {
   const saved = getEntry(tx.id);
   const now = saved && revived(saved);
-  const next = { ...contentOf(tx), ...now?.tx, ...changes };
-  const rulePatch =
-    nextMonths && tx.recurringId
-      ? { id: tx.recurringId, amount: next.amount, name: next.note, section: next.section }
-      : now?.rulePatch;
+  const before = { ...now?.tx, ...contentOf(tx) };
+  const next = { ...before, ...changes };
+  const changed = changesBetween(before, next);
+  const changeRule = nextMonths && tx.recurringId;
+  // Guardar sin haber tocado nada no manda nada.
+  if (!now && !changeRule && Object.keys(changed).length === 0) return;
+
+  const common = {
+    tx: next,
+    pot: pendingPot(next.potId),
+    rulePatch: changeRule
+      ? { id: changeRule, amount: next.amount, name: next.note, section: next.section }
+      : now?.rulePatch,
+    rejected: undefined,
+    rev: (now?.rev ?? 0) + 1,
+  };
   if (now?.action === "create") {
     write({
       ...now,
-      tx: next,
-      // Si eligió otro bote, el que venía de camino ya no hace falta.
-      pot: now.pot?.id === next.potId ? now.pot : pendingPot(next.potId),
+      ...common,
       // La repetición aún no existe: nace ya con lo corregido.
       rule: now.rule && ruleFor(next, now.rule.id),
-      rulePatch,
-      edited: now.attempts > 0,
-      rejected: undefined,
-      rev: now.rev + 1,
+      // Si ya había salido, el servidor puede tener lo de antes.
+      changes: now.attempts > 0 ? { ...now.changes, ...changed } : undefined,
     });
     return;
   }
+  // Un fijo que se cambia de mes deja un hueco en el suyo, y la app lo volvería
+  // a poner. Cuenta el mes que tiene en el servidor, aunque se mueva dos veces.
+  const from = (now?.action === "update" && now.leaves) || monthOf(before.date);
+  const moved = Boolean(tx.recurringId) && from !== monthOf(next.date);
   write({
     ...(now ?? { ...fresh(owner), id: tx.id }),
+    ...common,
     action: "update",
-    tx: next,
-    rulePatch,
-    rejected: undefined,
-    rev: (now?.rev ?? 0) + 1,
+    changes: { ...now?.changes, ...changed },
+    leaves: moved ? from : undefined,
   });
 }
 
@@ -271,21 +300,28 @@ export function retryEntry(id: string) {
 
 /** Descarta uno apartado. Si era un cambio o un borrado, el apunte se queda como estaba. */
 export function discardEntry(id: string) {
-  changeEntry(id, (now) =>
+  changeEntry(id, (now) => {
+    if (now.action !== "create" || now.attempts === 0) return null;
     // Aunque lo haya rechazado, un intento anterior pudo llegar: se borra allí.
-    now.action === "create" && now.attempts > 0
-      ? { ...now, action: "delete", rejected: undefined, rev: now.rev + 1 }
-      : null,
-  );
+    // Pero solo él. Si su repetición no nació con él, el recibo de ese mes que
+    // tenga el servidor es otro, el bueno, y no se toca.
+    const tx = now.rule ? now.tx : { ...now.tx, recurringId: undefined };
+    return { ...now, tx, action: "delete", rejected: undefined, rev: now.rev + 1 };
+  });
 }
 
 /**
- * Los fijos de un mes que ya están en la cola, para crearse o para borrarse.
- * Al abrir el mes no hay que volver a ponerlos.
+ * Los fijos que no hay que poner al abrir un mes. Los que ya tienen el suyo en
+ * la cola, para crearse o para borrarse; y, en cualquier mes, aquellos cuya
+ * regla está pendiente de cambiar: saldrían con el importe viejo.
  */
 export function queuedRecurrings(month: string) {
-  const ofMonth = loadOutbox().filter((entry) => entry.tx.date?.startsWith(month));
-  return new Set(ofMonth.map((entry) => entry.tx.recurringId));
+  const ids = loadOutbox().flatMap((entry) => {
+    const own = entry.tx.date?.startsWith(month) ? entry.tx.recurringId : undefined;
+    if (entry.rejected) return [own];
+    return [own, entry.rulePatch?.id, entry.action === "update" ? undefined : entry.rule?.id];
+  });
+  return new Set(ids);
 }
 
 // ---------------------------------------------------------------- pantalla
@@ -301,7 +337,7 @@ export const upsert = <T extends { id: string }>(rows: T[], row: T): T[] =>
 function isSame(tx: Tx, { id, tx: queued }: OutboxEntry) {
   if (tx.id === id) return true;
   const sameRule = Boolean(tx.recurringId) && tx.recurringId === queued.recurringId;
-  return sameRule && tx.date.slice(0, 7) === queued.date?.slice(0, 7);
+  return sameRule && monthOf(tx.date) === monthOf(queued.date);
 }
 
 /**
@@ -319,9 +355,10 @@ export function withOutbox(store: Store, entries: OutboxEntry[], bookId: string)
     }
     const current = txs.find((tx) => tx.id === entry.id || (entry.action === "create" && isSame(tx, entry)));
     if (!current && entry.action === "update") continue;
-    const row: Tx = { ...current, ...(entry.tx as NewTx), id: entry.id, pending: true };
+    const mine = entry.action === "create" ? entry.tx : entry.changes;
+    const row = { ...current, ...mine, id: entry.id, pending: true } as Tx;
     txs = current ? txs.map((tx) => (tx === current ? row : tx)) : [row, ...txs];
-    const pot = entry.action === "create" ? entry.pot : undefined;
+    const { pot } = entry;
     if (pot && !pots.some((p) => p.id === pot.id)) pots = [...pots, { ...pot, pending: true }];
   }
   return { ...store, txs, pots };
@@ -378,14 +415,16 @@ export function adoptLegacy() {
     const pot = caches
       .find((cache) => cache.bookId === bookId)
       ?.store.pots?.find((p) => p.id === data.potId && p.id.length > 15);
+    // El formulario de entonces no soltaba el bote al pasar de Ahorro a Gasto.
+    const potId = data.kind === "saving" ? (pot ? legacyId(pot.id) : data.potId) : undefined;
     return {
       ...fresh({ bookId }),
       id: legacyId(tempId),
       createdAt,
       action: "create",
       legacy: true,
-      tx: pot ? { ...data, potId: legacyId(pot.id) } : data,
-      pot: pot && { ...pot, id: legacyId(pot.id) },
+      tx: { ...data, potId },
+      pot: pot && potId ? { ...pot, id: potId } : undefined,
     };
   };
 
@@ -398,7 +437,7 @@ export function adoptLegacy() {
     } else if (item?.type === "deleteTx" && item.txId) {
       adopted.push({ ...fresh({ bookId: "" }), id: item.txId, createdAt, action: "delete", tx: {} });
     } else if (item?.type === "updateTx" && item.txId && item.patch) {
-      const change = { action: "update", tx: item.patch } as const;
+      const change = { action: "update", tx: item.patch, changes: item.patch } as const;
       adopted.push({ ...fresh({ bookId: "" }), id: item.txId, createdAt, ...change });
     } else {
       notUnderstood.push(item);

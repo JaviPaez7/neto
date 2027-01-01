@@ -79,7 +79,7 @@ export default function EditTx({
             aria-invalid={importeMal}
             required
           />
-          {importeMal && <span className="field-error">No entiendo ese importe.</span>}
+          {importeMal && <span className="field-error">No entiendo ese importe. Prueba con 12,50 o 1250.</span>}
         </label>
       </div>
 
