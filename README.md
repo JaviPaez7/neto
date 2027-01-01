@@ -1,71 +1,35 @@
 # Neto
 
-Lo que te queda cada mes, sin adornos. Control de ingresos, gastos fijos, suscripciones, variables y ahorro. Los fijos se
-arrastran al mes siguiente.
+Lo que te queda cada mes: ingresos, gastos fijos, suscripciones, variables y ahorro, en una app pensada para el móvil.
 
-Los datos viven en un PocketBase propio (`api-neto.javistudio.dev`) detrás de
-login. Todo cuelga de un **libro de cuentas**: con un miembro es una cuenta
-personal, con varios es compartida y los dos ven y apuntan lo mismo.
+**En vivo:** [neto.javistudio.dev](https://neto.javistudio.dev) (cuenta gratis)
 
-## Backend
+![Neto: lo que te queda este mes](public/og.png)
 
-| Pieza | Dónde |
-|---|---|
-| API y auth | PocketBase en `/opt/money-api` (VPS), volumen `money-api_pb_data` |
-| Panel | https://api-neto.javistudio.dev/_/ |
-| Identidad | `DESIGN.md`; iconos e imagen social con `node infra/icons.mjs` |
-| Esquema | `infra/pb-schema.mjs` (idempotente) |
-| Alta de cuentas | Desde la propia app; `infra/pb-user.mjs` para hacerlo a dedo |
-| Correo | SMTP de PocketBase → Resend, la misma cuenta que Citaly, DanceFloor y Tanke |
-| Remitente | `Neto <no-reply@mail.javistudio.dev>`; el dominio ya estaba verificado |
+## Qué hace
 
-Quien olvida su contraseña pide un enlace desde la propia pantalla de entrada.
-El correo lo manda PocketBase con la plantilla de `infra/pb-schema.mjs`, y el
-enlace lleva a la app (`/#/recuperar/TOKEN`, en el hash para que el nginx que
-sirve el sitio no tenga que saberse ninguna ruta) y vale media hora. **Hace falta
-tener el SMTP puesto en PocketBase**: sin él la petición falla y no sale nada.
+- Los gastos fijos y las suscripciones pasan solos al mes siguiente.
+- Topes de gasto por categoría, botes de ahorro con objetivo e historial por meses.
+- Libros personales o compartidos: se entra con un código de seis caracteres y todos ven y apuntan lo mismo.
+- Sin conexión, los apuntes se guardan en el móvil y se envían al volver.
+- Servidor MCP propio, en `mcp/`, para apuntar gastos desde un asistente de IA.
 
-El registro es abierto: cualquiera puede crearse una cuenta desde la pantalla
-de entrada. Cada cuenta arranca con su libro personal y no ve nada de nadie:
-ni libros, ni movimientos, ni siquiera la lista de quién más usa la app (solo
-se ve a uno mismo y a quien comparta algún libro contigo).
+## Stack
 
-## Compartir un libro
+React 19 · TypeScript · Vite 8 · PocketBase · PWA · GitHub Actions
 
-Cada libro tiene un **código** de seis caracteres. El dueño lo pasa por donde
-quiera y el otro lo pega en "Entrar con un código". Las reglas del servidor
-hacen el trabajo:
+## Por dentro
 
-- Un libro solo se puede leer si eres miembro **o** si mandas su código exacto
-  en la petición (`?code=...`). No hay forma de listar libros ajenos ni de ir
-  probando códigos a ciegas.
-- Por la puerta del código la lista de miembros solo puede **crecer**: sirve
-  para entrar y para nada más. Nadie usa una invitación para echar al dueño,
-  quedarse el libro ni renombrarlo.
-- Solo el dueño saca gente o cambia el código. Cambiarlo invalida el anterior,
-  que es la salida si un código se va de las manos.
+- Los permisos están en el servidor, no en la pantalla: solo lee un libro quien es miembro o manda su código exacto, y no se pueden listar libros ajenos.
+- Con un código se puede entrar, pero no echar al dueño ni renombrar el libro. Cambiar el código anula el anterior.
+- Los cálculos y la clasificación automática tienen pruebas, y se pasan antes de cada publicación.
 
-Ojo con lo que el código sí concede: quien entra ve y edita **todo** ese libro,
-como cualquier otro miembro. Es la llave de ese libro, trátalo como tal.
-
-## Comprobar
-
-Los cálculos del dinero y la clasificación automática tienen tests; se corren
-con el `node --test` que ya trae Node, sin runner aparte. En cada push se pasan
-antes de construir, así que un test en rojo no llega a producción.
+## En local
 
 ```bash
+npm install
+npm run dev
 npm test
 ```
 
-```bash
-# actualizar el esquema tras tocar infra/pb-schema.mjs
-PB_ADMIN_EMAIL=... PB_ADMIN_PASSWORD=... node infra/pb-schema.mjs
-
-# dar de alta a alguien a dedo (o cambiarle la contraseña)
-PB_ADMIN_EMAIL=... PB_ADMIN_PASSWORD=... node infra/pb-user.mjs correo@x.com "contraseña" "Nombre"
-```
-
-Las credenciales del panel están en `/opt/money-api/.env` en la VPS (fuera de git).
-
-Live: https://neto.javistudio.dev
+Para no usar la API de producción, levanta tu propio PocketBase, crea el esquema con `infra/pb-schema.mjs` y pon su dirección en `VITE_PB_URL`.
