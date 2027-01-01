@@ -13,6 +13,7 @@ export default function EditTx({
   pots,
   busy,
   onSave,
+  onStop,
   onCancel,
 }: {
   tx: Tx;
@@ -20,6 +21,7 @@ export default function EditTx({
   pots: SavingPot[];
   busy: boolean;
   onSave: (cambios: Partial<NewTx>, tambienLosProximos: boolean) => void;
+  onStop?: () => void;
   onCancel: () => void;
 }) {
   const [note, setNote] = useState(tx.note);
@@ -149,6 +151,20 @@ export default function EditTx({
           />
           Cambiar también los meses siguientes
         </label>
+      )}
+
+      {rule?.active && onStop && (
+        <button
+          type="button"
+          className="text-btn edit-stop"
+          disabled={busy}
+          onClick={() => {
+            const aviso = `¿«${rule.name}» deja de repetirse? Lo que ya está apuntado no cambia.`;
+            if (confirm(aviso)) onStop();
+          }}
+        >
+          Dejar de repetir cada mes
+        </button>
       )}
 
       <div className="edit-actions">

@@ -55,6 +55,7 @@ export default function Movements({
                   onSave={(cambios, proximos) => {
                     if (onSave(tx, cambios, proximos)) onEdit(null);
                   }}
+                  onStop={() => onStop(tx.recurringId!)}
                   onCancel={() => onEdit(null)}
                 />
               </li>

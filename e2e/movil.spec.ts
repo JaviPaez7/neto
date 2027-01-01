@@ -65,3 +65,13 @@ test("en la lista se lee el nombre y el importe enteros", async ({ neto }) => {
   }
   await expect(neto.fila("Alquiler")).toContainText("−1250,50");
 });
+
+test("un gasto que se repite se puede parar también aquí", async ({ neto, page }) => {
+  libroCorriente(neto.servidor);
+  await neto.abrir();
+  await page.getByRole("button", { name: "Editar Netflix" }).tap();
+  page.once("dialog", (aviso) => aviso.accept());
+  await page.getByRole("button", { name: "Dejar de repetir cada mes" }).tap();
+  const netflix = () => neto.servidor.recurrings.find((regla) => regla.name === "Netflix");
+  await expect.poll(() => netflix()?.active).toBe(false);
+});

@@ -195,6 +195,11 @@
   gap: 1rem;
 }
 
+.edit-stop {
+  justify-self: start;
+  min-height: 2.75rem;
+}
+
 .tx-list li.editing {
   display: block;
   padding: 1rem 0.6rem;
