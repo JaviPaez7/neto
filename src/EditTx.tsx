@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { parseAmount } from "./lib/format";
-import type { Recurring, SavingPot, Section, Tx } from "./lib/types";
+import type { NewTx, Recurring, SavingPot, Section, Tx } from "./lib/types";
 import { VARIABLE_CATS } from "./lib/types";
 
 /**
@@ -19,7 +19,7 @@ export default function EditTx({
   rule?: Recurring;
   pots: SavingPot[];
   busy: boolean;
-  onSave: (cambios: Partial<Tx>, tambienLosProximos: boolean) => void;
+  onSave: (cambios: Partial<NewTx>, tambienLosProximos: boolean) => void;
   onCancel: () => void;
 }) {
   const [note, setNote] = useState(tx.note);
@@ -33,6 +33,9 @@ export default function EditTx({
 
   const esGasto = tx.kind === "expense";
   const esAhorro = tx.kind === "saving";
+  // Un apunte apartado puede ir a un bote que ya no existe: hay que elegir otro.
+  const existe = (id?: string) => pots.some((pot) => pot.id === id);
+  const boteEnElAire = Boolean(tx.potId) && !existe(tx.potId);
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -49,7 +52,7 @@ export default function EditTx({
         date,
         section: esAhorro ? "ahorro" : esGasto ? section : "variable",
         category: esGasto && section === "variable" ? category : limpio || tx.category,
-        potId: esAhorro ? potId || undefined : undefined,
+        potId: esAhorro && existe(potId) ? potId : undefined,
       },
       proximos,
     );
@@ -100,16 +103,26 @@ export default function EditTx({
             </select>
           </label>
         )}
-        {esAhorro && pots.length > 0 && (
+        {esAhorro && (pots.length > 0 || boteEnElAire) && (
           <label>
             Bote
-            <select value={potId} onChange={(e) => setPotId(e.target.value)}>
+            <select
+              value={existe(potId) ? potId : ""}
+              onChange={(e) => setPotId(e.target.value)}
+              required={boteEnElAire}
+            >
+              {!existe(tx.potId) && (
+                <option value="">{boteEnElAire ? "Elige uno" : "Sin bote"}</option>
+              )}
               {pots.map((pot) => (
                 <option key={pot.id} value={pot.id}>
                   {pot.name}
                 </option>
               ))}
             </select>
+            {pots.length === 0 && (
+              <span className="field-error">Crea antes el bote, en el apartado de Ahorro.</span>
+            )}
           </label>
         )}
       </div>

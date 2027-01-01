@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import "./App.css";
 import Balance from "./Balance";
 import BookBar from "./BookBar";
@@ -9,22 +9,25 @@ import Login from "./Login";
 import Movements from "./Movements";
 import Password from "./Password";
 import Pots from "./Pots";
+import Recuperados from "./Recuperados";
 import Recuperar from "./Recuperar";
+import SinGuardar from "./SinGuardar";
 import Snack from "./Snack";
 import TopBar from "./TopBar";
 import { createBook, friendlyError, joinBook, listBooks } from "./lib/api";
 import { currentMonth, formatEUR } from "./lib/format";
 import { dismissLocalStore, pendingLocalStore, uploadLocalStore } from "./lib/migrate";
+import { clearRecovered, discardEntry, retryEntry, withOutbox } from "./lib/outbox";
 import { currentUser, pb, type AuthUser } from "./lib/pb";
 import { esSesionMuerta } from "./lib/session";
 import { tokenDeRecuperacion } from "./lib/recuperacion";
 import { monthBreakdown } from "./lib/summary";
 import { useComposer } from "./lib/useComposer";
 import { useSnack } from "./lib/useSnack";
-import type { Book, Tx } from "./lib/types";
+import type { Book, EntryDraft, Tx } from "./lib/types";
 import { useBookActions } from "./lib/useBookActions";
 import { useBookStore } from "./lib/useBookStore";
-import { drainOutbox } from "./lib/outbox";
+import { useOutbox } from "./lib/useOutbox";
 
 const BOOK_KEY = "moneymanager.libro";
 
@@ -86,24 +89,67 @@ function Money({ user }: { user: AuthUser }) {
   const [editando, setEditando] = useState<string | null>(null);
   const [sinRed, setSinRed] = useState(() => !navigator.onLine);
 
-  const { store, setStore, loading, error, setError } = useBookStore(bookId || null, month);
-  const acciones = useBookActions({ bookId, month, store, setStore, setError });
-  const composer = useComposer(month);
   const snacks = useSnack();
+  const { store, setStore, loading, error, setError, refresh } = useBookStore(bookId || null, month);
+  // Al volver la conexión se relee todo: los libros, si al abrir no llegaron, y
+  // lo que se haya apuntado en este desde otro móvil.
+  const [vueltas, setVueltas] = useState(0);
+  const alVolver = useCallback(() => {
+    setVueltas((n) => n + 1);
+    void refresh();
+  }, [refresh]);
+  const { entries, recovered, sync } = useOutbox({
+    bookId,
+    setStore,
+    onRejected: ({ tx }) =>
+      snacks.queue({ msg: `Sin guardar · ${tx.note || tx.category || "un apunte"}. Mira arriba` }),
+    onBack: alVolver,
+  });
+  const acciones = useBookActions({
+    bookId,
+    userId: user.id,
+    month,
+    store,
+    setStore,
+    setError,
+    sync,
+  });
+  const composer = useComposer(month);
 
-  // Borrar con red debajo: la fila desaparece al momento, pero el borrado no
-  // llega al servidor hasta que la cinta caduca. "Deshacer" solo tiene que
-  // reponerla en local, porque en el servidor aún no ha pasado nada.
+  // Borrar con red debajo: la fila se esconde al momento, pero el borrado no
+  // entra en la cola hasta que la cinta caduca. "Deshacer" solo tiene que
+  // volver a enseñarla, porque aún no ha pasado nada.
+  const [escondidos, setEscondidos] = useState<string[]>([]);
   function borrarMovimiento(tx: Tx) {
-    const rule = store.recurrings.find((r) => r.id === tx.recurringId);
-    setStore((prev) => ({ ...prev, txs: prev.txs.filter((r) => r.id !== tx.id) }));
+    const ensenar = () => setEscondidos((prev) => prev.filter((id) => id !== tx.id));
+    setEscondidos((prev) => [...prev, tx.id]);
     snacks.queue({
       msg: `Borrado · ${tx.note || tx.category}`,
       actionLabel: "Deshacer",
-      onUndo: () => setStore((prev) => ({ ...prev, txs: [tx, ...prev.txs] })),
-      onCommit: () => acciones.commitRemoveTx(tx, rule),
+      onUndo: ensenar,
+      onCommit: () => {
+        acciones.removeTx(tx);
+        ensenar();
+      },
     });
   }
+
+  function apuntar(form: EntryDraft) {
+    const hecho = acciones.addEntry(form);
+    // Guardar ya no se queda mudo: se confirma dónde está la vista.
+    if (hecho) {
+      const donde = sinRed ? "Guardado en el móvil" : "Guardado";
+      snacks.queue({ msg: `${donde} · ${hecho.tx.note} · ${formatEUR(hecho.tx.amount)}` });
+    }
+    return hecho;
+  }
+
+  // Lo que se enseña: lo que dice el servidor, con lo que aún no ha salido de
+  // este móvil encima.
+  const vista = useMemo(() => {
+    const libro = withOutbox(store, entries, bookId);
+    return { ...libro, txs: libro.txs.filter((tx) => !escondidos.includes(tx.id)) };
+  }, [store, entries, bookId, escondidos]);
 
   // Al entrar: los libros a los que tengo acceso. Si no hay ninguno, el
   // personal se crea solo para no recibir a nadie con una pantalla vacía.
@@ -127,7 +173,7 @@ function Money({ user }: { user: AuthUser }) {
         setBooks(list);
         setBookId((prev) => (list.some((b) => b.id === prev) ? prev : list[0].id));
       } catch (err) {
-        if (alive) setError(friendlyError(err));
+        if (alive && navigator.onLine) setError(friendlyError(err));
       } finally {
         if (alive) setBooting(false);
       }
@@ -135,43 +181,28 @@ function Money({ user }: { user: AuthUser }) {
     return () => {
       alive = false;
     };
-  }, [setError]);
+  }, [setError, vueltas]);
 
   useEffect(() => {
     if (bookId) localStorage.setItem(BOOK_KEY, bookId);
   }, [bookId]);
 
-  // Sin cobertura la app abre igual y enseña lo último que vio, y las mutaciones
-  // se encolan en la outbox para reproducirse automáticamente al reconectar.
+  // Sin cobertura la app abre igual y enseña lo último que vio. Lo que se apunta
+  // espera en la cola y sale solo al volver la conexión (`useOutbox`).
   useEffect(() => {
-    const drain = () => {
-      void drainOutbox({
-        onTxCreated: (tempId, serverTx) => {
-          setStore((prev) => ({
-            ...prev,
-            txs: prev.txs.map((t) => (t.id === tempId ? serverTx : t)),
-          }));
-        },
-      });
-    };
-
     const cambio = () => {
-      const offline = !navigator.onLine;
-      setSinRed(offline);
-      if (!offline) drain();
+      setSinRed(!navigator.onLine);
+      if (navigator.onLine) alVolver();
     };
-
-    if (navigator.onLine) drain();
-
     window.addEventListener("online", cambio);
     window.addEventListener("offline", cambio);
     return () => {
       window.removeEventListener("online", cambio);
       window.removeEventListener("offline", cambio);
     };
-  }, [setStore]);
+  }, [alVolver]);
 
-  const mes = useMemo(() => monthBreakdown(store.txs, month), [store.txs, month]);
+  const mes = useMemo(() => monthBreakdown(vista.txs, month), [vista.txs, month]);
   const book = books.find((b) => b.id === bookId);
   const shared = (book?.memberIds.length || 0) > 1;
 
@@ -200,17 +231,17 @@ function Money({ user }: { user: AuthUser }) {
     );
   }
 
-  const activeRecurring = store.recurrings.filter((rule) => rule.active).map((rule) => rule.id);
+  const activeRecurring = vista.recurrings.filter((rule) => rule.active).map((rule) => rule.id);
 
   // Un libro recién nacido no tiene nada: ni movimientos, ni fijos, ni botes,
   // ni topes. En ese caso la pantalla se reduce al saldo y al formulario, sin
   // la pila de tarjetas vacías. Un mes vacío de un libro con historia sí
   // enseña la lista: ahí el "aún no hay nada este mes" sí dice algo.
   const libroNuevo =
-    store.txs.length === 0 &&
-    store.recurrings.length === 0 &&
-    store.pots.length === 0 &&
-    store.budgets.length === 0;
+    vista.txs.length === 0 &&
+    vista.recurrings.length === 0 &&
+    vista.pots.length === 0 &&
+    vista.budgets.length === 0;
 
   return (
     <div className="shell">
@@ -264,11 +295,30 @@ function Money({ user }: { user: AuthUser }) {
         </p>
       )}
 
-      {error && !sinRed && (
+      {error && (
         <p className="banner error" role="status">
           {error}
         </p>
       )}
+
+      <SinGuardar
+        entries={entries.filter((entry) => entry.rejected)}
+        books={books}
+        bookId={bookId}
+        pots={vista.pots}
+        onOpenBook={setBookId}
+        onFix={(entry, cambios) => acciones.saveEdit({ ...entry.tx, id: entry.id } as Tx, cambios, false)}
+        onRetry={(id) => {
+          retryEntry(id);
+          void sync();
+        }}
+        onDiscard={(id) => {
+          discardEntry(id);
+          void sync();
+        }}
+      />
+
+      <Recuperados txs={recovered} onClose={clearRecovered} />
 
       {legacy && (
         <div className="banner">
@@ -302,17 +352,9 @@ function Money({ user }: { user: AuthUser }) {
             <Balance month={month} mes={mes} />
             <Composer
               composer={composer}
-              pots={store.pots}
+              pots={vista.pots}
               busy={acciones.busy}
-              onSubmit={async (form) => {
-                const hecho = await acciones.addEntry(form);
-                if (hecho) {
-                  snacks.queue({
-                    msg: `Guardado · ${hecho.tx.note || hecho.tx.category} · ${formatEUR(hecho.tx.amount)}`,
-                  });
-                }
-                return hecho;
-              }}
+              onSubmit={apuntar}
             />
           </div>
           <div className="desk-col desk-col-main">
@@ -330,22 +372,13 @@ function Money({ user }: { user: AuthUser }) {
             <Balance month={month} mes={mes} />
             <Composer
               composer={composer}
-              pots={store.pots}
+              pots={vista.pots}
               busy={acciones.busy}
-              onSubmit={async (form) => {
-                const hecho = await acciones.addEntry(form);
-                // Guardar ya no se queda mudo: se confirma dónde está la vista.
-                if (hecho) {
-                  snacks.queue({
-                    msg: `Guardado · ${hecho.tx.note || hecho.tx.category} · ${formatEUR(hecho.tx.amount)}`,
-                  });
-                }
-                return hecho;
-              }}
+              onSubmit={apuntar}
             />
             <Budgets
-              budgets={store.budgets}
-              txs={store.txs}
+              budgets={vista.budgets}
+              txs={vista.txs}
               month={month}
               busy={acciones.busy}
               onSet={acciones.setCap}
@@ -358,9 +391,9 @@ function Money({ user }: { user: AuthUser }) {
               month={month}
               rows={mes.txs}
               spent={mes.spent}
-              recurrings={store.recurrings}
+              recurrings={vista.recurrings}
               activeRecurring={activeRecurring}
-              pots={store.pots}
+              pots={vista.pots}
               shared={shared}
               busy={acciones.busy}
               editando={editando}
@@ -370,11 +403,11 @@ function Money({ user }: { user: AuthUser }) {
               onStop={acciones.stopRecurring}
             />
 
-            <History txs={store.txs} onPickMonth={setMonth} />
+            <History txs={vista.txs} onPickMonth={setMonth} />
 
             <Pots
-              pots={store.pots}
-              txs={store.txs}
+              pots={vista.pots}
+              txs={vista.txs}
               savingTotal={mes.savingTotal}
               busy={acciones.busy}
               onCreate={async (name, target) => {

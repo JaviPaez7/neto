@@ -2,7 +2,7 @@ import EditTx from "./EditTx";
 import { IconPencil, IconRepeat, IconTrash } from "./icons";
 import { colorDe, inicial } from "./lib/avatar";
 import { formatEUR, moneyDate, monthLabel, signedEUR } from "./lib/format";
-import type { Recurring, SavingPot, Tx } from "./lib/types";
+import type { NewTx, Recurring, SavingPot, Tx } from "./lib/types";
 import { SECTION_LABEL } from "./lib/types";
 
 /** El histórico del mes abierto, con la edición en el sitio de cada línea. */
@@ -31,7 +31,7 @@ export default function Movements({
   busy: boolean;
   editando: string | null;
   onEdit: (id: string | null) => void;
-  onSave: (tx: Tx, cambios: Partial<Tx>, proximos: boolean) => Promise<unknown>;
+  onSave: (tx: Tx, cambios: Partial<NewTx>, proximos: boolean) => unknown;
   onRemove: (tx: Tx) => void;
   onStop: (id: string) => void;
 }) {
@@ -52,8 +52,8 @@ export default function Movements({
                   rule={recurrings.find((r) => r.id === tx.recurringId)}
                   pots={pots}
                   busy={busy}
-                  onSave={async (cambios, proximos) => {
-                    if (await onSave(tx, cambios, proximos)) onEdit(null);
+                  onSave={(cambios, proximos) => {
+                    if (onSave(tx, cambios, proximos)) onEdit(null);
                   }}
                   onCancel={() => onEdit(null)}
                 />
@@ -80,6 +80,7 @@ export default function Movements({
                       <IconRepeat size={13} /> cada mes
                     </span>
                   )}
+                  {tx.pending && <span className="badge pending">Sin enviar</span>}
                 </span>
                 <em className={`tx-amount ${tx.kind === "income" || tx.out ? "pos" : "neg"}`}>
                   {signedEUR(tx)}

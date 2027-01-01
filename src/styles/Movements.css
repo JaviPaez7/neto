@@ -108,6 +108,11 @@
   white-space: nowrap;
 }
 
+.badge.pending {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+
 .by {
   font-size: 0.75rem;
   color: var(--muted);

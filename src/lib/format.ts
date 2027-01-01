@@ -2,6 +2,17 @@ export function uid() {
   return crypto.randomUUID();
 }
 
+const ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+/**
+ * Un id como los de PocketBase, puesto por el móvil. Sabiendo el id antes de
+ * mandar nada, repetir un envío no crea otro apunte: el servidor ya lo tiene.
+ */
+export function newId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(15));
+  return Array.from(bytes, (b) => ID_CHARS[b % ID_CHARS.length]).join("");
+}
+
 export function today() {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");

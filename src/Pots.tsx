@@ -25,7 +25,7 @@ export default function Pots({
   savingTotal: number;
   busy: boolean;
   onCreate: (name: string, target: number) => void;
-  onWithdraw: (potId: string, importe: number, nota: string) => Promise<unknown>;
+  onWithdraw: (potId: string, importe: number, nota: string) => unknown;
   onRename: (potId: string, name: string) => Promise<unknown>;
   onDelete: (potId: string) => void;
   onError: (message: string | null) => void;
@@ -115,10 +115,12 @@ export default function Pots({
                   </div>
                 )}
 
-                {sacandoDe === pot.id ? (
+                {pot.pending ? (
+                  <p className="hint">Sin enviar</p>
+                ) : sacandoDe === pot.id ? (
                   <form
                     className="pot-out"
-                    onSubmit={async (e) => {
+                    onSubmit={(e) => {
                       e.preventDefault();
                       const datos = new FormData(e.currentTarget);
                       const importe = parseAmount(String(datos.get("importe") || ""));
@@ -131,7 +133,7 @@ export default function Pots({
                         return;
                       }
                       const nota = String(datos.get("nota") || "").trim() || `De ${pot.name}`;
-                      if (await onWithdraw(pot.id, importe, nota)) setSacandoDe(null);
+                      if (onWithdraw(pot.id, importe, nota)) setSacandoDe(null);
                     }}
                   >
                     <div className="pair">

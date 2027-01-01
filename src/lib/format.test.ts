@@ -1,6 +1,6 @@
 import { equal } from "node:assert/strict";
 import { describe, it } from "node:test";
-import { clampDay, daysInMonth, parseAmount, parseTarget, shiftMonth } from "./format";
+import { clampDay, daysInMonth, newId, parseAmount, parseTarget, shiftMonth } from "./format";
 
 describe("parseAmount", () => {
   it("acepta la coma decimal, que es como se escribe aquí", () => {
@@ -83,6 +83,14 @@ describe("parseTarget", () => {
 
   it("si no se entiende lo dice, en vez de dejar el bote sin meta", () => {
     equal(parseTarget("mil"), null);
+  });
+});
+
+describe("newId", () => {
+  it("tiene la forma que pide PocketBase y no se repite", () => {
+    const ids = Array.from({ length: 500 }, newId);
+    equal(ids.every((id) => /^[a-z0-9]{15}$/.test(id)), true);
+    equal(new Set(ids).size, 500);
   });
 });
 

@@ -1,7 +1,8 @@
 import type { RecordModel } from "pocketbase";
 import { pb } from "./pb";
-import { clampDay } from "./format";
-import type { Book, Budget, Kind, Recurring, SavingPot, Section, Store, Tx } from "./types";
+import { clampDay, newId } from "./format";
+import { queuedRecurrings } from "./outbox";
+import type { Book, Budget, Kind, NewTx, Recurring, SavingPot, Section, Store, Tx } from "./types";
 
 /**
  * Todo cuelga de un libro de cuentas. Un libro con un miembro es una cuenta
@@ -183,11 +184,52 @@ export async function loadBook(bookId: string): Promise<Store> {
   };
 }
 
-type NewTx = Omit<Tx, "id" | "createdById" | "createdByName">;
+/**
+ * Con mala cobertura una petición se puede quedar colgada varios minutos. Se
+ * corta antes: repetirla no duplica nada, y mientras tanto la cola sigue.
+ */
+export const withLimit = () => ({ signal: AbortSignal.timeout?.(20_000) });
 
-export async function createTx(bookId: string, tx: NewTx): Promise<Tx> {
-  const record = await pb.collection("txs").create(
+export const statusOf = (error: unknown) => (error as { status?: number } | null)?.status;
+
+/** El registro con ese id, o `null` si no está (o no es de tus libros). */
+async function findOne(collection: string, id: string, expand?: string) {
+  try {
+    return await pb.collection(collection).getOne(id, { expand, ...withLimit() });
+  } catch (error) {
+    if (statusOf(error) === 404) return null;
+    throw error;
+  }
+}
+
+/**
+ * Crea un registro con un id que ya trae puesto. Se puede repetir sin miedo: si
+ * el servidor lo rechaza, antes de darlo por malo se mira si ya lo tiene,
+ * porque un intento anterior pudo llegar y perderse la respuesta.
+ *
+ * No basta con leer el motivo del rechazo. PocketBase solo se queja del id si
+ * no encuentra antes otra pega, y en un apunte repetido suele haberla: el fijo
+ * ya está en ese mes (es él mismo) o el bote se ha borrado desde entonces.
+ */
+async function createOnce(
+  collection: string,
+  body: { id: string; [field: string]: unknown },
+  expand?: string,
+) {
+  try {
+    return await pb.collection(collection).create(body, { expand, ...withLimit() });
+  } catch (error) {
+    const saved = statusOf(error) === 400 ? await findOne(collection, body.id, expand) : null;
+    if (!saved) throw error;
+    return saved;
+  }
+}
+
+export async function createTx(bookId: string, tx: NewTx, id = newId()): Promise<Tx> {
+  const record = await createOnce(
+    "txs",
     {
+      id,
       book: bookId,
       kind: tx.kind,
       amount: tx.amount,
@@ -201,9 +243,24 @@ export async function createTx(bookId: string, tx: NewTx): Promise<Tx> {
       out: tx.out || false,
       createdBy: pb.authStore.record!.id,
     },
-    { expand: "createdBy" },
+    "createdBy",
   );
   return toTx(record);
+}
+
+export async function getTx(txId: string): Promise<Tx | null> {
+  const record = await findOne("txs", txId, "createdBy");
+  return record && toTx(record);
+}
+
+/** El movimiento con el que un fijo ya está apuntado en un mes, si lo está. */
+export async function findRecurringTx(ruleId: string, month: string): Promise<Tx | null> {
+  const found = await pb.collection("txs").getList(1, 1, {
+    filter: pb.filter("recurring = {:rule} && monthKey = {:month}", { rule: ruleId, month }),
+    expand: "createdBy",
+    ...withLimit(),
+  });
+  return found.items[0] ? toTx(found.items[0]) : null;
 }
 
 export async function updateTx(txId: string, patch: Partial<NewTx>): Promise<Tx> {
@@ -219,18 +276,25 @@ export async function updateTx(txId: string, patch: Partial<NewTx>): Promise<Tx>
   }
   if (patch.potId !== undefined) body.pot = patch.potId || "";
   if (patch.out !== undefined) body.out = patch.out;
-  const record = await pb.collection("txs").update(txId, body, { expand: "createdBy" });
+  const record = await pb
+    .collection("txs")
+    .update(txId, body, { expand: "createdBy", ...withLimit() });
   return toTx(record);
 }
 
 export async function deleteTx(txId: string): Promise<void> {
-  await pb.collection("txs").delete(txId);
+  await pb.collection("txs").delete(txId, withLimit());
 }
 
 type NewRecurring = Omit<Recurring, "id">;
 
-export async function createRecurring(bookId: string, rule: NewRecurring): Promise<Recurring> {
-  const record = await pb.collection("recurrings").create({
+export async function createRecurring(
+  bookId: string,
+  rule: NewRecurring,
+  id = newId(),
+): Promise<Recurring> {
+  const record = await createOnce("recurrings", {
+    id,
     book: bookId,
     kind: rule.kind,
     section: rule.section,
@@ -255,13 +319,29 @@ export async function updateRecurring(
     delete body.potId;
     body.pot = patch.potId || "";
   }
-  const record = await pb.collection("recurrings").update(ruleId, body);
+  const record = await pb.collection("recurrings").update(ruleId, body, withLimit());
   return toRecurring(record);
 }
 
-export async function createPot(bookId: string, name: string, target: number): Promise<SavingPot> {
-  const record = await pb.collection("pots").create({ book: bookId, name, target });
-  return toPot(record);
+/**
+ * Apunta en la regla que un mes se salta, para que el recibo borrado no vuelva
+ * al abrir ese mes. `null` si la regla no llegó a existir.
+ */
+export async function skipMonth(ruleId: string, month: string): Promise<Recurring | null> {
+  const record = await findOne("recurrings", ruleId);
+  if (!record) return null;
+  const { skippedMonths } = toRecurring(record);
+  if (skippedMonths.includes(month)) return toRecurring(record);
+  return updateRecurring(ruleId, { skippedMonths: [...skippedMonths, month] });
+}
+
+export async function createPot(
+  bookId: string,
+  name: string,
+  target: number,
+  id = newId(),
+): Promise<SavingPot> {
+  return toPot(await createOnce("pots", { id, book: bookId, name, target }));
 }
 
 export async function updatePot(potId: string, patch: { name?: string; target?: number }) {
@@ -312,15 +392,24 @@ export async function materializeMonth(
   store: Store,
   month: string,
 ): Promise<Tx[]> {
-  const pending = store.recurrings.filter((rule) => {
-    if (!rule.active) return false;
-    if (rule.startMonth > month) return false;
-    if (rule.skippedMonths.includes(month)) return false;
-    return !store.txs.some((tx) => tx.recurringId === rule.id && tx.date.startsWith(month));
-  });
+  const queued = queuedRecurrings(month);
+  const missing = (rules: Recurring[]) =>
+    rules.filter((rule) => {
+      if (!rule.active || queued.has(rule.id)) return false;
+      if (rule.startMonth > month) return false;
+      if (rule.skippedMonths.includes(month)) return false;
+      return !store.txs.some((tx) => tx.recurringId === rule.id && tx.date.startsWith(month));
+    });
+  if (missing(store.recurrings).length === 0) return [];
+
+  // Lo que sabe este móvil puede ser de hace días. Antes de poner nada se releen
+  // las reglas: si alguien paró un gasto, o se saltó este mes, desde otro sitio,
+  // con la copia de aquí volvería a salir.
+  const filter = pb.filter("book = {:book}", { book: bookId });
+  const rules = await pb.collection("recurrings").getFullList({ filter });
 
   const created: Tx[] = [];
-  for (const rule of pending) {
+  for (const rule of missing(rules.map(toRecurring))) {
     const day = String(clampDay(month, rule.day)).padStart(2, "0");
     try {
       created.push(
@@ -343,7 +432,7 @@ export async function materializeMonth(
   return created;
 }
 
-function isDuplicate(error: unknown) {
+export function isDuplicate(error: unknown) {
   const message = JSON.stringify((error as { response?: unknown })?.response ?? error);
   return message.includes("validation_not_unique") || message.includes("UNIQUE constraint");
 }

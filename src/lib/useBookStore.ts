@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { RecordSubscription, RecordModel } from "pocketbase";
 import { pb } from "./pb";
 import { friendlyError, loadBook, materializeMonth } from "./api";
-import type { Store } from "./types";
+import { upsert } from "./outbox";
+import type { Store, Tx } from "./types";
+
+/** Un cambio sobre el libro, sin más efecto que lo que devuelve. */
+export type Change = (store: Store) => Store;
 
 const emptyStore = (): Store => ({ v: 2, txs: [], recurrings: [], pots: [], budgets: [] });
 
@@ -28,38 +32,80 @@ function readCache(bookId: string): Store | null {
   return null;
 }
 
+function writeCache(bookId: string, store: Store) {
+  try {
+    localStorage.setItem(cacheKey(bookId), JSON.stringify(store));
+  } catch {
+    /* sin sitio no hay copia para abrir sin red, pero la app sigue */
+  }
+}
+
+/** Pone al día la copia de un libro que no es el que se está mirando. */
+export function changeCache(bookId: string, change: Change) {
+  const cached = readCache(bookId);
+  if (cached) writeCache(bookId, change(cached));
+}
+
+const withTxs =
+  (created: Tx[]): Change =>
+  (store) => ({ ...store, txs: created.reduce((txs, tx) => upsert(txs, tx), store.txs) });
+
 /**
  * Estado de un libro: pinta al instante desde la caché local, se pone al día
  * con el servidor y se queda escuchando cambios para que lo que apunte el
  * otro aparezca sin recargar.
  */
 export function useBookStore(bookId: string | null, month: string) {
-  const [store, setStore] = useState<Store>(emptyStore);
+  const [store, setWholeStore] = useState<Store>(emptyStore);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  // Lo que se guarda mientras llega una copia del servidor. Esa copia es de
+  // antes, y ponerla tal cual haría desaparecer lo recién apuntado: al llegar
+  // se le vuelve a aplicar encima.
+  const meanwhile = useRef(new Set<Change[]>());
+  const setStore = useCallback((change: Change) => {
+    meanwhile.current.forEach((changes) => changes.push(change));
+    setWholeStore(change);
+  }, []);
+
+  const openBook = useRef(bookId);
+  const asked = useRef(0);
+  const shown = useRef(0);
+
   const refresh = useCallback(async () => {
-    if (!bookId) return;
+    if (!bookId) return null;
+    const turn = ++asked.current;
+    const changes: Change[] = [];
+    meanwhile.current.add(changes);
     try {
       const fresh = await loadBook(bookId);
-      setStore(fresh);
+      // Llega tarde: se está mirando otro libro o ya hay una copia más nueva.
+      if (openBook.current !== bookId || turn < shown.current) return null;
+      shown.current = turn;
+      const now = changes.reduce((current, change) => change(current), fresh);
+      setWholeStore(now);
       setError(null);
-      return fresh;
+      return now;
     } catch (err) {
-      setError(friendlyError(err));
+      // Sin conexión ya lo dice su propio aviso.
+      if (openBook.current === bookId && navigator.onLine) setError(friendlyError(err));
       return null;
+    } finally {
+      meanwhile.current.delete(changes);
     }
   }, [bookId]);
 
   useEffect(() => {
+    openBook.current = bookId;
     if (!bookId) {
-      setStore(emptyStore());
+      setWholeStore(emptyStore());
       setLoading(false);
       return;
     }
     let alive = true;
     const cached = readCache(bookId);
-    setStore(cached || emptyStore());
+    setWholeStore(cached || emptyStore());
     setLoading(!cached);
 
     (async () => {
@@ -73,11 +119,9 @@ export function useBookStore(bookId: string | null, month: string) {
       // servidor, no solo en esta pantalla.
       try {
         const created = await materializeMonth(bookId, fresh, month);
-        if (alive && created.length > 0) {
-          setStore((prev) => ({ ...prev, txs: [...created, ...prev.txs] }));
-        }
+        if (alive && created.length > 0) setStore(withTxs(created));
       } catch (err) {
-        if (alive) setError(friendlyError(err));
+        if (alive && navigator.onLine) setError(friendlyError(err));
       }
     })();
 
@@ -95,11 +139,9 @@ export function useBookStore(bookId: string | null, month: string) {
     (async () => {
       try {
         const created = await materializeMonth(bookId, store, month);
-        if (alive && created.length > 0) {
-          setStore((prev) => ({ ...prev, txs: [...created, ...prev.txs] }));
-        }
+        if (alive && created.length > 0) setStore(withTxs(created));
       } catch (err) {
-        if (alive) setError(friendlyError(err));
+        if (alive && navigator.onLine) setError(friendlyError(err));
       }
     })();
     return () => {
@@ -110,21 +152,28 @@ export function useBookStore(bookId: string | null, month: string) {
   }, [month, bookId, loading]);
 
   useEffect(() => {
-    localStorage.setItem(cacheKey(bookId || "none"), JSON.stringify(store));
+    writeCache(bookId || "none", store);
   }, [store, bookId]);
 
   // Cambios del otro miembro del libro, en vivo.
   useEffect(() => {
     if (!bookId) return;
     const filter = pb.filter("book = {:book}", { book: bookId });
+    let soon: ReturnType<typeof setTimeout>;
     const onChange = (event: RecordSubscription<RecordModel>) => {
       if (event.record?.book !== bookId) return;
-      refresh();
+      // Al vaciarse una cola llega un aviso por apunte: con una copia basta.
+      clearTimeout(soon);
+      soon = setTimeout(refresh, 200);
     };
     const subs = ["txs", "recurrings", "pots", "budgets"].map((name) =>
-      pb.collection(name).subscribe("*", onChange, { filter }),
+      pb
+        .collection(name)
+        .subscribe("*", onChange, { filter })
+        .catch(() => () => {}), // sin red no hay avisos en vivo, y no pasa nada
     );
     return () => {
+      clearTimeout(soon);
       Promise.all(subs).then((unsubs) => unsubs.forEach((off) => off()));
     };
   }, [bookId, refresh]);

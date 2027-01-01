@@ -15,7 +15,7 @@ export default function Composer({
   composer: ComposerState;
   pots: SavingPot[];
   busy: boolean;
-  onSubmit: (form: EntryDraft) => Promise<{ potId: string } | null>;
+  onSubmit: (form: EntryDraft) => { potId: string } | null;
 }) {
   const { form, patch, reset, potOpen, setPotOpen } = composer;
   const [importeMal, setImporteMal] = useState(false);
@@ -42,7 +42,9 @@ export default function Composer({
     });
   }
 
-  async function submit(e: FormEvent) {
+  // Sin esperas por medio: el formulario se vacía en el mismo toque, y un
+  // segundo toque seguido ya no encuentra nada que apuntar otra vez.
+  function submit(e: FormEvent) {
     e.preventDefault();
     // Un importe que no vale (vacío, cero, letras) hacía que Guardar no
     // hiciera nada y no dijera nada. Ahora lo dice justo debajo del campo.
@@ -54,7 +56,7 @@ export default function Composer({
       setMetaMal(true);
       return;
     }
-    const hecho = await onSubmit(form);
+    const hecho = onSubmit(form);
     if (hecho) {
       setImporteMal(false);
       reset(hecho.potId);

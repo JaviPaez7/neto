@@ -2,44 +2,48 @@ import { useCallback, useState } from "react";
 import {
   createBook,
   createPot,
-  createRecurring,
-  createTx,
   deleteBook,
   deleteBudget,
   deletePot,
-  deleteTx,
   friendlyError,
   setBudget,
   updatePot,
   updateRecurring,
-  updateTx,
 } from "./api";
-import { currentMonth, parseAmount, today, uid } from "./format";
-import { drainOutbox, enqueueOutbox, loadOutbox, saveOutbox } from "./outbox";
-import { pb } from "./pb";
-import type { Book, EntryDraft, Recurring, Section, Store, Tx } from "./types";
+import { currentMonth, parseAmount, parseTarget, today } from "./format";
+import { queueCreate, queueDelete, queueEdit } from "./outbox";
+import type { Book, EntryDraft, NewTx, Section, Store, Tx } from "./types";
 import { KIND_SECTION, SECTION_LABEL } from "./types";
+import type { Change } from "./useBookStore";
 
 /**
- * Todo lo que escribe en el servidor, en un sitio. Cada acción manda el cambio
- * y deja el estado local igual que quedó arriba, sin recargar el libro entero:
- * la app se usa de pie y en la calle, y una recarga por cada apunte se nota.
+ * Todo lo que se cambia en un libro, en un sitio. Hay dos maneras:
+ *
+ * - Los movimientos (apuntar, corregir, borrar, sacar de un bote) van a la cola
+ *   del móvil y de ahí al servidor cuando se pueda. No esperan a nadie: la app
+ *   se usa de pie, en la calle y con mala cobertura.
+ * - Lo demás (botes, topes, libros) va directo y necesita conexión.
  *
  * Los errores no suben: se convierten en el mensaje de la cinta y la acción
  * devuelve `null`, así que quien llama solo tiene que mirar si hubo resultado.
  */
 export function useBookActions({
   bookId,
+  userId,
   month,
   store,
   setStore,
   setError,
+  sync,
 }: {
   bookId: string;
+  userId: string;
   month: string;
   store: Store;
-  setStore: React.Dispatch<React.SetStateAction<Store>>;
+  setStore: (change: Change) => void;
   setError: (message: string | null) => void;
+  /** Manda la cola al servidor, si se puede. */
+  sync: () => void;
 }) {
   const [busy, setBusy] = useState(false);
 
@@ -66,221 +70,79 @@ export function useBookActions({
   );
 
   /**
+   * Escribe algo en la cola y la pone en marcha. Si no cabe en el móvil se dice
+   * y no se da por hecho: el formulario se queda con lo escrito.
+   */
+  function queue<T>(write: () => T): T | null {
+    try {
+      const written = write();
+      setError(null);
+      sync();
+      return written;
+    } catch {
+      setError("No he podido guardarlo: a este móvil no le queda sitio. Libera un poco y reinténtalo.");
+      return null;
+    }
+  }
+
+  /**
    * Un apunte del formulario. Puede acabar creando tres cosas: el bote nuevo
-   * si se pidió uno, la regla que lo repetirá cada mes y el movimiento.
+   * si se pidió uno, la regla que lo repetirá cada mes y el movimiento. Van
+   * juntas en la cola, así que sin conexión tampoco se queda ninguna atrás.
    * Devuelve el bote usado para que el formulario lo deje seleccionado.
    */
-  async function addEntry(form: EntryDraft) {
-    if (!bookId) return null;
+  function addEntry(form: EntryDraft) {
+    if (!bookId) {
+      setError("Tu libro todavía no ha llegado. Inténtalo otra vez cuando haya conexión.");
+      return null;
+    }
     const amount = parseAmount(form.amount);
     if (amount == null) return null;
 
-    let potId = form.potId || undefined;
-    if (form.kind === "saving") {
-      const newName = form.newPotName.trim();
-      if (newName) {
-        try {
-          const pot = await createPot(bookId, newName, parseAmount(form.newPotTarget) || 0);
-          potId = pot.id;
-          setStore((prev) => ({ ...prev, pots: [...prev.pots, pot] }));
-        } catch {
-          const localPot = { id: uid(), name: newName, target: parseAmount(form.newPotTarget) || 0 };
-          potId = localPot.id;
-          setStore((prev) => ({ ...prev, pots: [...prev.pots, localPot] }));
-        }
-      }
-      if (!potId) return null;
-    }
+    const saving = form.kind === "saving";
+    const potName = saving ? form.newPotName.trim() : "";
+    const target = potName ? parseTarget(form.newPotTarget) : 0;
+    if (target == null) return null;
+    if (saving && !potName && !form.potId) return null;
 
-    const section: Section =
-      form.kind === "saving"
-        ? "ahorro"
-        : form.kind === "income"
-          ? KIND_SECTION.income
-          : form.section;
+    const section: Section = saving
+      ? "ahorro"
+      : form.kind === "income"
+        ? KIND_SECTION.income
+        : form.section;
     const note = form.note.trim() || (form.kind === "income" ? "Ingreso" : SECTION_LABEL[section]);
-    const category = form.kind === "expense" && section === "variable" ? form.category : note;
-
-    let recurringId: string | undefined;
-    if (form.repeat && form.kind !== "saving") {
-      try {
-        const rule = await createRecurring(bookId, {
-          kind: form.kind,
-          section,
-          name: note,
-          amount,
-          day: Number(form.date.slice(8, 10)),
-          startMonth: form.date.slice(0, 7),
-          active: true,
-          skippedMonths: [],
-          potId,
-        });
-        recurringId = rule.id;
-        setStore((prev) => ({ ...prev, recurrings: [rule, ...prev.recurrings] }));
-      } catch {
-        /* se creará al reconectar */
-      }
-    }
-
-    const tempId = "opt_" + uid();
-    const optimisticTx: Tx = {
-      id: tempId,
+    const tx: NewTx = {
       kind: form.kind,
       amount,
       section,
-      category,
+      category: form.kind === "expense" && section === "variable" ? form.category : note,
       note,
       date: form.date,
-      recurringId,
-      potId,
-      createdById: pb.authStore.record?.id,
-      createdByName:
-        (pb.authStore.record?.name as string) || (pb.authStore.record?.email as string),
-      out: false,
+      potId: (saving && !potName && form.potId) || undefined,
     };
 
-    // 1. Inmediato: actualización optimista en el estado de React (0 ms)
-    setStore((prev) => ({ ...prev, txs: [optimisticTx, ...prev.txs] }));
-
-    // 2. Persistencia en la cola local (outbox)
-    enqueueOutbox({
-      type: "createTx",
-      bookId,
-      payload: {
-        kind: form.kind,
-        amount,
-        section,
-        category,
-        note,
-        date: form.date,
-        recurringId,
-        potId,
-      },
-      tempId,
-    });
-
-    // 3. Sincronización en segundo plano con el servidor
-    void drainOutbox({
-      onTxCreated: (tId, serverTx) => {
-        setStore((prev) => ({
-          ...prev,
-          txs: prev.txs.map((t) => (t.id === tId ? serverTx : t)),
-        }));
-      },
-    });
-
-    return { tx: optimisticTx, potId: potId || "" };
+    const entry = queue(() =>
+      queueCreate({ bookId, userId }, tx, {
+        repeat: form.repeat && !saving,
+        newPot: potName ? { name: potName, target } : undefined,
+      }),
+    );
+    return entry && { tx: entry.tx, potId: entry.tx.potId || "" };
   }
 
-  async function removeTx(tx: Tx) {
-    if (tx.id.startsWith("opt_")) {
-      setStore((prev) => ({ ...prev, txs: prev.txs.filter((row) => row.id !== tx.id) }));
-      const queue = loadOutbox().filter(
-        (item) => !(item.type === "createTx" && item.tempId === tx.id),
-      );
-      saveOutbox(queue);
+  function saveEdit(tx: Tx, cambios: Partial<NewTx>, tambienLosProximos: boolean) {
+    return queue(() => {
+      queueEdit({ bookId, userId }, tx, cambios, { nextMonths: tambienLosProximos });
       return true;
-    }
-
-    return run(async () => {
-      try {
-        await deleteTx(tx.id);
-      } catch (err) {
-        if (typeof navigator !== "undefined" && !navigator.onLine) {
-          enqueueOutbox({ type: "deleteTx", txId: tx.id });
-        } else {
-          throw err;
-        }
-      }
-      setStore((prev) => ({ ...prev, txs: prev.txs.filter((row) => row.id !== tx.id) }));
-      const rule = store.recurrings.find((r) => r.id === tx.recurringId);
-      if (rule) {
-        try {
-          const updated = await updateRecurring(rule.id, {
-            skippedMonths: [...new Set([...rule.skippedMonths, month])],
-          });
-          setStore((prev) => ({
-            ...prev,
-            recurrings: prev.recurrings.map((r) => (r.id === updated.id ? updated : r)),
-          }));
-        } catch {
-          /* regla se sincronizará luego */
-        }
-      }
-      return true;
-    });
-  }
-
-  async function saveEdit(tx: Tx, cambios: Partial<Tx>, tambienLosProximos: boolean) {
-    return run(async () => {
-      const actualizado = await updateTx(tx.id, {
-        note: cambios.note,
-        amount: cambios.amount,
-        date: cambios.date,
-        section: cambios.section,
-        category: cambios.category,
-        potId: cambios.potId,
-      });
-      setStore((prev) => ({
-        ...prev,
-        txs: prev.txs.map((row) => (row.id === actualizado.id ? actualizado : row)),
-      }));
-
-      // Al subir el alquiler no se cambia solo este mes: la regla que lo repite
-      // tiene que enterarse, o el mes que viene vuelve el importe viejo.
-      const rule = store.recurrings.find((r) => r.id === tx.recurringId);
-      if (rule && tambienLosProximos) {
-        const nueva = await updateRecurring(rule.id, {
-          amount: actualizado.amount,
-          name: actualizado.note,
-          section: actualizado.section,
-        });
-        setStore((prev) => ({
-          ...prev,
-          recurrings: prev.recurrings.map((r) => (r.id === nueva.id ? nueva : r)),
-        }));
-      }
-      return actualizado;
     });
   }
 
   /**
-   * Confirma en el servidor un borrado que la pantalla ya quitó (borrado
-   * diferido con deshacer). No toca el estado local salvo para reponer la fila
-   * si el servidor falla. El mes que se salta es el del propio movimiento, no
-   * el que se esté mirando, por si acaso no coinciden.
+   * Confirma un borrado que la pantalla ya había quitado (borrado diferido con
+   * deshacer). Si es de un fijo, ese mes se salta para que no vuelva a salir.
    */
-  async function commitRemoveTx(tx: Tx, rule?: Recurring) {
-    if (tx.id.startsWith("opt_")) {
-      const queue = loadOutbox().filter(
-        (item) => !(item.type === "createTx" && item.tempId === tx.id),
-      );
-      saveOutbox(queue);
-      return;
-    }
-
-    try {
-      await deleteTx(tx.id);
-      if (rule) {
-        const skipMonth = tx.date.slice(0, 7);
-        const updated = await updateRecurring(rule.id, {
-          skippedMonths: [...new Set([...rule.skippedMonths, skipMonth])],
-        });
-        setStore((prev) => ({
-          ...prev,
-          recurrings: prev.recurrings.map((r) => (r.id === updated.id ? updated : r)),
-        }));
-      }
-    } catch (err) {
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
-        enqueueOutbox({ type: "deleteTx", txId: tx.id });
-      } else {
-        setError(friendlyError(err));
-        setStore((prev) =>
-          prev.txs.some((r) => r.id === tx.id) ? prev : { ...prev, txs: [tx, ...prev.txs] },
-        );
-      }
-    }
+  function removeTx(tx: Tx) {
+    queue(() => queueDelete({ bookId, userId }, tx));
   }
 
   async function stopRecurring(ruleId: string) {
@@ -303,10 +165,10 @@ export function useBookActions({
     });
   }
 
-  async function potWithdraw(potId: string, importe: number, nota: string) {
+  function potWithdraw(potId: string, importe: number, nota: string) {
     if (!bookId) return null;
-    return run(async () => {
-      const tx = await createTx(bookId, {
+    return queue(() =>
+      queueCreate({ bookId, userId }, {
         kind: "saving",
         amount: importe,
         section: "ahorro",
@@ -315,10 +177,8 @@ export function useBookActions({
         date: defaultDate(),
         potId,
         out: true,
-      });
-      setStore((prev) => ({ ...prev, txs: [tx, ...prev.txs] }));
-      return tx;
-    });
+      }),
+    );
   }
 
   async function potRename(potId: string, name: string) {
@@ -380,11 +240,9 @@ export function useBookActions({
   return {
     busy,
     run,
-    defaultDate,
     addEntry,
-    removeTx,
-    commitRemoveTx,
     saveEdit,
+    removeTx,
     stopRecurring,
     potCreate,
     potWithdraw,
