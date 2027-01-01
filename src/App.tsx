@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import Balance from "./Balance";
 import BookBar from "./BookBar";
@@ -28,6 +28,7 @@ import type { Book, EntryDraft, Tx } from "./lib/types";
 import { useBookActions } from "./lib/useBookActions";
 import { useBookStore } from "./lib/useBookStore";
 import { useOutbox } from "./lib/useOutbox";
+import { useToday } from "./lib/useToday";
 
 const BOOK_KEY = "moneymanager.libro";
 
@@ -114,7 +115,16 @@ function Money({ user }: { user: AuthUser }) {
     setError,
     sync,
   });
-  const composer = useComposer(month);
+  // Si la app sigue abierta al cambiar de mes y se estaba mirando el actual, se
+  // pasa al nuevo. Quien mira otro mes se queda donde está.
+  const hoy = useToday();
+  const mesEnCurso = useRef(month);
+  useEffect(() => {
+    const anterior = mesEnCurso.current;
+    mesEnCurso.current = currentMonth();
+    setMonth((mirando) => (mirando === anterior ? currentMonth() : mirando));
+  }, [hoy]);
+  const composer = useComposer(month, hoy);
 
   // Borrar con red debajo: la fila se esconde al momento, pero el borrado no
   // entra en la cola hasta que la cinta caduca. "Deshacer" solo tiene que

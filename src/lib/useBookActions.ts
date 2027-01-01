@@ -10,7 +10,7 @@ import {
   updatePot,
   updateRecurring,
 } from "./api";
-import { currentMonth, parseAmount, parseTarget, today } from "./format";
+import { defaultDate, parseAmount, parseTarget } from "./format";
 import { queueCreate, queueDelete, queueEdit } from "./outbox";
 import type { Book, EntryDraft, NewTx, Section, Store, Tx } from "./types";
 import { KIND_SECTION, SECTION_LABEL } from "./types";
@@ -61,12 +61,6 @@ export function useBookActions({
       }
     },
     [setError],
-  );
-
-  /** La fecha con la que nace un apunte del mes que se está mirando. */
-  const defaultDate = useCallback(
-    () => (month === currentMonth() ? today() : `${month}-01`),
-    [month],
   );
 
   /**
@@ -174,7 +168,7 @@ export function useBookActions({
         section: "ahorro",
         category: nota,
         note: nota,
-        date: defaultDate(),
+        date: defaultDate(month),
         potId,
         out: true,
       }),

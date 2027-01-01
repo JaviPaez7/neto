@@ -23,6 +23,11 @@ export function currentMonth() {
   return today().slice(0, 7);
 }
 
+/** La fecha con la que nace un apunte del mes que se está mirando. */
+export function defaultDate(month: string) {
+  return month === currentMonth() ? today() : `${month}-01`;
+}
+
 export function formatEUR(n: number) {
   return new Intl.NumberFormat("es-ES", {
     style: "currency",
