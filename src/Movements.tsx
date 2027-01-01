@@ -1,7 +1,7 @@
 import EditTx from "./EditTx";
 import { IconPencil, IconRepeat, IconTrash } from "./icons";
 import { colorDe, inicial } from "./lib/avatar";
-import { formatEUR, moneyDate, monthLabel } from "./lib/format";
+import { formatEUR, moneyDate, monthLabel, signedEUR } from "./lib/format";
 import type { Recurring, SavingPot, Tx } from "./lib/types";
 import { SECTION_LABEL } from "./lib/types";
 
@@ -63,31 +63,28 @@ export default function Movements({
                 <span className="av" style={{ background: colorDe(tx.note || tx.category) }} aria-hidden>
                   {inicial(tx.note || tx.category)}
                 </span>
-                <div className="tx-body">
-                  <strong>{tx.note || tx.category}</strong>
-                  <span>
-                    {moneyDate(tx.date)}
-                    {tx.kind === "income"
-                      ? " · Ingreso"
-                      : tx.out
-                        ? " · Sacado del ahorro"
-                        : ` · ${SECTION_LABEL[tx.section]}`}
-                    {tx.kind === "expense" && tx.section === "variable" && tx.category
-                      ? ` · ${tx.category}`
-                      : ""}
-                    {shared && tx.createdByName ? ` · ${tx.createdByName}` : ""}
-                  </span>
-                </div>
-                <div className="tx-right">
+                <strong className="tx-name">{tx.note || tx.category}</strong>
+                <span className="tx-meta">
+                  {moneyDate(tx.date)}
+                  {tx.kind === "income"
+                    ? " · Ingreso"
+                    : tx.out
+                      ? " · Sacado del ahorro"
+                      : ` · ${SECTION_LABEL[tx.section]}`}
+                  {tx.kind === "expense" && tx.section === "variable" && tx.category
+                    ? ` · ${tx.category}`
+                    : ""}
+                  {shared && tx.createdByName ? ` · ${tx.createdByName}` : ""}
                   {tx.recurringId && (
                     <span className="badge">
                       <IconRepeat size={13} /> cada mes
                     </span>
                   )}
-                  <em className={tx.kind === "income" || tx.out ? "pos" : "neg"}>
-                    {tx.kind === "income" || tx.out ? "+" : "−"}
-                    {formatEUR(tx.amount)}
-                  </em>
+                </span>
+                <em className={`tx-amount ${tx.kind === "income" || tx.out ? "pos" : "neg"}`}>
+                  {signedEUR(tx)}
+                </em>
+                <div className="tx-actions">
                   {tx.recurringId && activeRecurring.includes(tx.recurringId) && (
                     <button type="button" className="text-btn" onClick={() => onStop(tx.recurringId!)}>
                       Dejar de repetir
@@ -101,7 +98,12 @@ export default function Movements({
                   >
                     <IconPencil size={15} />
                   </button>
-                  <button type="button" aria-label="Eliminar" onClick={() => onRemove(tx)}>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Eliminar ${tx.note || tx.category}`}
+                    onClick={() => onRemove(tx)}
+                  >
                     <IconTrash size={15} />
                   </button>
                 </div>

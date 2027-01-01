@@ -61,6 +61,12 @@ export function formatOut(n: number) {
   return n > 0 ? `−${formatEUR(n)}` : formatEUR(n);
 }
 
+/** El importe de un movimiento con su signo: lo que entra suma y lo demás resta. */
+export function signedEUR(tx: { kind?: string; out?: boolean; amount?: number }) {
+  const sign = tx.kind === "income" || tx.out ? "+" : "−";
+  return sign + formatEUR(tx.amount ?? 0);
+}
+
 /** "sept 2026": para tablas donde el mes largo se parte en dos líneas. */
 export function monthShort(month: string) {
   const label = new Intl.DateTimeFormat("es-ES", {
