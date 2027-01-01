@@ -22,7 +22,8 @@ React 19 · TypeScript · Vite 8 · PocketBase · PWA · GitHub Actions
 
 - Los permisos están en el servidor, no en la pantalla: solo lee un libro quien es miembro o manda su código exacto, y no se pueden listar libros ajenos.
 - Con un código se puede entrar, pero no echar al dueño ni renombrar el libro. Cambiar el código anula el anterior.
-- Los cálculos y la clasificación automática tienen pruebas, y se pasan antes de cada publicación.
+- Lo que se apunta va a una cola en el móvil y solo sale de ella cuando el servidor lo confirma. El id lo pone el móvil, así que repetir un envío no duplica, y lo que el servidor rechaza se aparta a la vista sin bloquear lo demás.
+- Los cálculos, la clasificación automática y la cola tienen pruebas, y se pasan antes de cada publicación. Las de navegador, con un PocketBase inventado, se pasan en cada PR.
 
 ## En local
 
@@ -30,6 +31,7 @@ React 19 · TypeScript · Vite 8 · PocketBase · PWA · GitHub Actions
 npm install
 npm run dev
 npm test
+npm run test:e2e   # en un navegador; la primera vez, npx playwright install chromium
 ```
 
 Para no usar la API de producción, levanta tu propio PocketBase, crea el esquema con `infra/pb-schema.mjs` y pon su dirección en `VITE_PB_URL`.
