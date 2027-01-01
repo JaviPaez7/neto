@@ -29,6 +29,7 @@ export default function EditTx({
   const [category, setCategory] = useState(tx.category || "Otros");
   const [potId, setPotId] = useState(tx.potId || "");
   const [proximos, setProximos] = useState(false);
+  const [importeMal, setImporteMal] = useState(false);
 
   const esGasto = tx.kind === "expense";
   const esAhorro = tx.kind === "saving";
@@ -36,7 +37,10 @@ export default function EditTx({
   function submit(e: FormEvent) {
     e.preventDefault();
     const importe = parseAmount(amount);
-    if (importe == null) return;
+    if (importe == null) {
+      setImporteMal(true);
+      return;
+    }
     const limpio = note.trim();
     onSave(
       {
@@ -63,16 +67,28 @@ export default function EditTx({
           <input
             inputMode="decimal"
             value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            onChange={(e) => {
+              setImporteMal(false);
+              setAmount(e.target.value);
+            }}
+            aria-invalid={importeMal}
             required
           />
+          {importeMal && <span className="field-error">No entiendo ese importe.</span>}
         </label>
       </div>
 
       <div className="pair">
         <label>
           Fecha
-          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+          <input
+            type="date"
+            min="2000-01-01"
+            max="2099-12-31"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            required
+          />
         </label>
         {esGasto && (
           <label>

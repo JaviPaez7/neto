@@ -29,13 +29,17 @@ export default function Budgets({
     VARIABLE_CATS.find((c) => !filas.some((f) => f.category === c)) || VARIABLE_CATS[0],
   );
   const [importe, setImporte] = useState("");
+  const [importeMal, setImporteMal] = useState(false);
 
   const libres = VARIABLE_CATS.filter((c) => !filas.some((f) => f.category === c));
 
   function submit(e: FormEvent) {
     e.preventDefault();
     const cantidad = parseAmount(importe);
-    if (cantidad == null) return;
+    if (cantidad == null) {
+      setImporteMal(true);
+      return;
+    }
     onSet(categoria, cantidad);
     setImporte("");
     setAbierto(false);
@@ -122,11 +126,16 @@ export default function Budgets({
               <input
                 inputMode="decimal"
                 value={importe}
-                onChange={(e) => setImporte(e.target.value)}
+                onChange={(e) => {
+                  setImporteMal(false);
+                  setImporte(e.target.value);
+                }}
+                aria-invalid={importeMal}
                 placeholder="250"
                 autoFocus
                 required
               />
+              {importeMal && <span className="field-error">No entiendo ese importe.</span>}
             </label>
           </div>
           <div className="edit-actions">

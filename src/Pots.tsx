@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { IconArrowOut, IconPlus } from "./icons";
-import { formatEUR, parseAmount } from "./lib/format";
+import { formatEUR, parseAmount, parseTarget } from "./lib/format";
 import { potTotals } from "./lib/summary";
 import type { SavingPot, Tx } from "./lib/types";
 
@@ -39,7 +39,11 @@ export default function Pots({
     const data = new FormData(e.currentTarget);
     const name = String(data.get("name") || "").trim();
     if (!name) return;
-    const target = parseAmount(String(data.get("target") || "")) || 0;
+    const target = parseTarget(String(data.get("target") || ""));
+    if (target == null) {
+      onError("No entiendo esa meta. Escríbela como 1.000 o 1.250,50.");
+      return;
+    }
     e.currentTarget.reset();
     onCreate(name, target);
   }
@@ -58,7 +62,7 @@ export default function Pots({
           <div className="pair">
             <label>
               Nombre
-              <input name="name" placeholder="Fondo de emergencia" required />
+              <input name="name" placeholder="Fondo de emergencia" maxLength={60} required />
             </label>
             <label>
               Meta
@@ -118,7 +122,10 @@ export default function Pots({
                       e.preventDefault();
                       const datos = new FormData(e.currentTarget);
                       const importe = parseAmount(String(datos.get("importe") || ""));
-                      if (importe == null) return;
+                      if (importe == null) {
+                        onError("No entiendo ese importe. Escríbelo como 12,50 o 1.250.");
+                        return;
+                      }
                       if (importe > saved) {
                         onError(`En «${pot.name}» solo hay ${formatEUR(saved)}.`);
                         return;
@@ -185,7 +192,7 @@ export default function Pots({
             <form onSubmit={nuevoBote}>
               <label>
                 Otro bote
-                <input name="name" placeholder="Nombre" required />
+                <input name="name" placeholder="Nombre" maxLength={60} required />
               </label>
               <div className="pair">
                 <label>
